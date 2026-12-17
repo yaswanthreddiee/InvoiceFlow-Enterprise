@@ -28,9 +28,17 @@ export function createApp() {
   const app = express();
   app.set('trust proxy', 1);
 
+  const vercelOrigins = [
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
+    process.env.VERCEL_BRANCH_URL ? `https://${process.env.VERCEL_BRANCH_URL}` : '',
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : '',
+  ].filter(Boolean);
+
   const allowedOrigins = Array.from(
     new Set(
-      [...env.CORS_ORIGIN.split(','), env.FRONTEND_URL]
+      [...env.CORS_ORIGIN.split(','), env.FRONTEND_URL, ...vercelOrigins]
         .map((o) => o.trim().replace(/\/+$/, ''))
         .filter(Boolean)
     )

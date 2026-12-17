@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { VisibilityCondition, VisibilityRule } from '@shared/contracts.js';
+import type { VisibilityCondition, VisibilityRule } from '../../shared/contracts.js';
 import { getPrisma } from '../../db/prisma.js';
 import { NotFoundError, ValidationError } from '../../shared/errors.js';
 import { calculationService, type RawLineItemInput, type TransactionTaxType } from '../calculations/calculation.service.js';

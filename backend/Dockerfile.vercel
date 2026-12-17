@@ -1,0 +1,38 @@
+FROM node:20-bookworm-slim AS builder
+
+WORKDIR /app
+COPY package*.json ./
+COPY prisma ./prisma
+
+RUN npm ci
+RUN npx prisma generate
+
+COPY tsconfig.json tsconfig.vercel.json ./
+COPY src ./src
+RUN npx tsc -p tsconfig.vercel.json && node -e "const fs=require('fs');fs.cpSync('src/db/migrations','dist/src/db/migrations',{recursive:true})"
+
+FROM node:20-bookworm-slim AS runner
+
+# Install Chromium and Unicode fonts (including Devanagari & Telugu) for Playwright PDF rendering
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    chromium \
+    fonts-noto-core \
+    fonts-noto-extra \
+    ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+ENV NODE_ENV=production
+ENV PORT=80
+ENV CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium
+
+WORKDIR /app
+COPY --from=builder /app/package*.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/prisma ./prisma
+
+RUN mkdir -p /app/storage-private && chown -R node:node /app
+USER node
+
+EXPOSE 80
+CMD ["node", "dist/src/server.js"]

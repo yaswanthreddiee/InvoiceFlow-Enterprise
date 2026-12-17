@@ -13,10 +13,11 @@ const REFRESH_COOKIE = 'refreshToken';
 
 function getRefreshCookieOptions() {
   const isProd = env.NODE_ENV === 'production';
+  const sameSiteMode = process.env.COOKIE_SAME_SITE === 'none' ? 'none' : 'lax';
   return {
     httpOnly: true,
     secure: isProd,
-    sameSite: (isProd ? 'none' : 'lax') as 'none' | 'lax',
+    sameSite: sameSiteMode as 'none' | 'lax',
     path: '/api/auth',
   };
 }
