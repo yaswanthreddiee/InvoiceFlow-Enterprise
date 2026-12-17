@@ -4,7 +4,7 @@ import { env } from '../../config/env.js';
 import { requireAuth, type AuthedRequest } from '../../middleware/auth.js';
 import { authRateLimiter } from '../../middleware/rateLimit.js';
 import { validateBody } from '../../middleware/validate.js';
-import { ForbiddenError } from '../../shared/errors.js';
+import { ForbiddenError, ValidationError } from '../../shared/errors.js';
 import { authService, formatUserProfile } from './auth.service.js';
 
 export const authRouter = Router();
@@ -34,6 +34,15 @@ const loginSchema = z.object({
   password: z.string().min(4),
 });
 
+const registerSchema = z.object({
+  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(150),
+  email: z.string().trim().email('Enter a valid email address'),
+  password: z.string().min(8, 'Password must be at least 8 characters').max(128),
+  mobileNumber: z.string().trim().max(20).optional(),
+  department: z.string().trim().max(100).optional(),
+  designation: z.string().trim().max(100).optional(),
+});
+
 const forgotSchema = z.object({ email: z.string().email() });
 const resetSchema = z.object({
   token: z.string().min(8),
@@ -49,13 +58,43 @@ const updateMeSchema = z.object({
   preferences: z.record(z.unknown()).optional(),
 });
 
-// Explicitly block public self-registration when PUBLIC_SIGNUP_ENABLED is false (PRD §2)
-authRouter.post('/register', (_req, _res, next) => {
-  if (!env.PUBLIC_SIGNUP_ENABLED) {
-    next(new ForbiddenError('Public self-registration is disabled. Contact your Company Administrator.'));
-    return;
+authRouter.get('/config', (req: AuthedRequest, res) => {
+  res.json({
+    success: true,
+    data: { publicSignupEnabled: env.PUBLIC_SIGNUP_ENABLED },
+    meta: { requestId: req.requestId },
+  });
+});
+
+// Self-registration is gated by PUBLIC_SIGNUP_ENABLED and strictly provisions EMPLOYEE role only
+authRouter.post('/register', authRateLimiter, async (req: AuthedRequest, res, next) => {
+  try {
+    if (!env.PUBLIC_SIGNUP_ENABLED) {
+      next(new ForbiddenError('Public self-registration is disabled. Contact your Company Administrator.'));
+      return;
+    }
+    const parsed = registerSchema.safeParse(req.body);
+    if (!parsed.success) {
+      const details = parsed.error.issues.map((i) => ({
+        field: i.path.join('.') || 'body',
+        message: i.message,
+      }));
+      next(new ValidationError(details[0]?.message || 'Validation failed', details));
+      return;
+    }
+    const result = await authService.register(parsed.data, {
+      ip: req.ip,
+      userAgent: req.get('user-agent'),
+    });
+    setRefreshCookie(res, result.refreshToken);
+    res.status(201).json({
+      success: true,
+      data: { accessToken: result.accessToken, user: result.user },
+      meta: { requestId: req.requestId },
+    });
+  } catch (err) {
+    next(err);
   }
-  next(new ForbiddenError('Registration is administrator-managed only.'));
 });
 
 authRouter.post('/login', authRateLimiter, validateBody(loginSchema), async (req: AuthedRequest, res, next) => {

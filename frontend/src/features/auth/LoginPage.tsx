@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Alert,
   Box,
@@ -19,6 +19,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/contexts/ToastContext';
 import { AuthLayout } from '@/layouts/AuthLayout';
 import { ApiError } from '@/services/apiClient';
+import { authService } from '@/services/authService';
 
 const loginSchema = z.object({
   email: z.string().email('Enter a valid company email address'),
@@ -40,7 +41,16 @@ export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [signupEnabled, setSignupEnabled] = useState<boolean>(
+    env.useMockApi || env.publicSignupEnabled
+  );
   const fromPath = (location.state as { from?: string } | null)?.from || '/dashboard';
+
+  useEffect(() => {
+    authService.getAuthConfig().then((cfg) => {
+      setSignupEnabled(cfg.publicSignupEnabled);
+    });
+  }, []);
 
   const {
     register,
@@ -76,7 +86,11 @@ export const LoginPage: React.FC = () => {
   return (
     <AuthLayout
       title="Employee Sign In"
-      subtitle="Internal company portal. Public self-registration is disabled."
+      subtitle={
+        signupEnabled
+          ? 'Sign in with your account or create a new Employee account.'
+          : 'Internal company portal. Contact your Company Administrator for account access.'
+      }
     >
       <Stack component="form" onSubmit={handleSubmit(onSubmit)} spacing={2.25} noValidate>
         {errorMsg && <Alert severity="error">{errorMsg}</Alert>}
@@ -110,6 +124,27 @@ export const LoginPage: React.FC = () => {
         <Button type="submit" variant="contained" size="large" fullWidth disabled={isSubmitting}>
           {isSubmitting ? 'Signing in...' : 'Sign In'}
         </Button>
+
+        {signupEnabled && (
+          <Box
+            sx={{
+              p: 1.75,
+              borderRadius: 1.5,
+              bgcolor: (t) =>
+                t.palette.mode === 'light' ? '#F8FAFC' : 'rgba(255, 255, 255, 0.04)',
+              border: '1px solid',
+              borderColor: 'divider',
+              textAlign: 'center',
+            }}
+          >
+            <Typography variant="body2" color="text.secondary" mb={1}>
+              New to {env.appName}?
+            </Typography>
+            <Button component={Link} to="/signup" variant="outlined" fullWidth>
+              Create New Account (Sign Up)
+            </Button>
+          </Box>
+        )}
 
         {env.googleOAuthEnabled && (
           <Button variant="outlined" fullWidth disabled>

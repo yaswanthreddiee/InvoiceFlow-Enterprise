@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { Box, CircularProgress } from '@mui/material';
 import { env } from '@/config/env';
-import { authService, type LoginPayload } from '@/services/authService';
+import { authService, type LoginPayload, type RegisterPayload } from '@/services/authService';
 import { getMockDb } from '@/services/mockDb';
 import type { PermissionCode, UserProfile } from '@/types';
 
@@ -10,6 +10,7 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   sessionExpired: boolean;
   login: (payload: LoginPayload) => Promise<UserProfile>;
+  register: (payload: RegisterPayload) => Promise<UserProfile>;
   loginAsDemoRole: (userId: string) => Promise<UserProfile>;
   logout: () => Promise<void>;
   expireSession: () => void;
@@ -69,6 +70,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const login = useCallback(async (payload: LoginPayload): Promise<UserProfile> => {
     const res = await authService.login(payload);
+    setUser(res.user);
+    setSessionExpired(false);
+    persistSessionId(res.user);
+    return res.user;
+  }, []);
+
+  const register = useCallback(async (payload: RegisterPayload): Promise<UserProfile> => {
+    const res = await authService.register(payload);
     setUser(res.user);
     setSessionExpired(false);
     persistSessionId(res.user);
@@ -154,6 +163,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isAuthenticated: Boolean(user),
         sessionExpired,
         login,
+        register,
         loginAsDemoRole,
         logout,
         expireSession,

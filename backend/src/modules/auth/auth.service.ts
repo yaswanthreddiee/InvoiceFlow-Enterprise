@@ -9,7 +9,7 @@ import {
   sha256Hex,
   verifyPassword,
 } from '../../shared/crypto.js';
-import { ForbiddenError, UnauthorizedError, ValidationError } from '../../shared/errors.js';
+import { ConflictError, ForbiddenError, NotFoundError, UnauthorizedError, ValidationError } from '../../shared/errors.js';
 import { auditService } from '../audit/audit.service.js';
 
 function signAccessToken(userId: string, sessionId: string): string {
@@ -22,6 +22,35 @@ function signRefreshToken(userId: string, sessionId: string, rawToken: string): 
   return jwt.sign({ sub: userId, sid: sessionId, rtok: rawToken }, env.JWT_REFRESH_SECRET, {
     expiresIn: env.JWT_REFRESH_TTL as jwt.SignOptions['expiresIn'],
   });
+}
+
+async function issueSessionForUser(
+  userId: string,
+  ctx: { ip?: string; userAgent?: string }
+) {
+  const prisma = await getPrisma();
+  const rawRefreshSecret = randomTokenHex(32);
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+  const session = await prisma.userSession.create({
+    data: {
+      userId,
+      tokenHash: sha256Hex(rawRefreshSecret),
+      ipAddress: ctx.ip ?? null,
+      userAgent: ctx.userAgent ?? null,
+      expiresAt,
+    },
+  });
+
+  await prisma.user.update({
+    where: { id: userId },
+    data: { lastLoginAt: new Date() },
+  });
+
+  const accessToken = signAccessToken(userId, session.id);
+  const refreshToken = signRefreshToken(userId, session.id, rawRefreshSecret);
+  const profile = await formatUserProfile(userId);
+  return { accessToken, refreshToken, user: profile };
 }
 
 export async function formatUserProfile(userId: string) {
@@ -93,24 +122,6 @@ export const authService = {
       throw new ForbiddenError('Account is inactive or pending activation. Contact Company Administrator.');
     }
 
-    const rawRefreshSecret = randomTokenHex(32);
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-
-    const session = await prisma.userSession.create({
-      data: {
-        userId: user.id,
-        tokenHash: sha256Hex(rawRefreshSecret),
-        ipAddress: ctx.ip ?? null,
-        userAgent: ctx.userAgent ?? null,
-        expiresAt,
-      },
-    });
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    });
-
     await auditService.record({
       actorUserId: user.id,
       action: 'LOGIN_SUCCESS',
@@ -121,11 +132,75 @@ export const authService = {
       userAgent: ctx.userAgent,
     });
 
-    const accessToken = signAccessToken(user.id, session.id);
-    const refreshToken = signRefreshToken(user.id, session.id, rawRefreshSecret);
-    const profile = await formatUserProfile(user.id);
+    return issueSessionForUser(user.id, ctx);
+  },
 
-    return { accessToken, refreshToken, user: profile };
+  async register(
+    input: {
+      name: string;
+      email: string;
+      password: string;
+      mobileNumber?: string;
+      department?: string;
+      designation?: string;
+    },
+    ctx: { ip?: string; userAgent?: string }
+  ) {
+    const prisma = await getPrisma();
+    const normalizedEmail = input.email.trim().toLowerCase();
+
+    const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+    if (existing) {
+      throw new ConflictError('An account with this email already exists');
+    }
+
+    const employeeRole = await prisma.role.findUnique({ where: { code: 'EMPLOYEE' } });
+    if (!employeeRole) {
+      throw new NotFoundError('Default Employee role is not configured');
+    }
+
+    const totalUsers = await prisma.user.count();
+    let candidateSeq = totalUsers + 1;
+    let employeeId = `EMP-${String(candidateSeq).padStart(4, '0')}`;
+    while (await prisma.user.findUnique({ where: { employeeId }, select: { id: true } })) {
+      candidateSeq += 1;
+      employeeId = `EMP-${String(candidateSeq).padStart(4, '0')}`;
+    }
+
+    const passwordHash = await hashPassword(input.password);
+    const created = await prisma.user.create({
+      data: {
+        employeeId,
+        name: input.name.trim(),
+        email: normalizedEmail,
+        mobileNumber: input.mobileNumber?.trim() || null,
+        department: input.department?.trim() || 'Operations',
+        designation: input.designation?.trim() || 'Invoice Operator',
+        roleId: employeeRole.id,
+        status: 'ACTIVE',
+        emailVerified: false,
+        passwordHash,
+        preferences: {
+          themeMode: 'light',
+          accentColor: '#155EEF',
+          language: 'en',
+          timezone: 'Asia/Kolkata',
+          notifications: { inApp: true, email: true, sms: false, whatsapp: false },
+        },
+      },
+    });
+
+    await auditService.record({
+      actorUserId: created.id,
+      action: 'USER_REGISTERED',
+      entityType: 'USER',
+      entityId: created.id,
+      summary: `Self-registered Employee account ${created.email} (${employeeId})`,
+      ipAddress: ctx.ip,
+      userAgent: ctx.userAgent,
+    });
+
+    return issueSessionForUser(created.id, ctx);
   },
 
   async refresh(refreshTokenJwt: string, ctx: { ip?: string; userAgent?: string }) {

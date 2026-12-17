@@ -8,6 +8,15 @@ export interface LoginPayload {
   password: string;
 }
 
+export interface RegisterPayload {
+  name: string;
+  email: string;
+  password: string;
+  mobileNumber?: string;
+  department?: string;
+  designation?: string;
+}
+
 export interface AuthResponse {
   accessToken: string;
   user: UserProfile;
@@ -16,6 +25,63 @@ export interface AuthResponse {
 let inflightSessionRefresh: Promise<AuthResponse | null> | null = null;
 
 export const authService = {
+  async getAuthConfig(): Promise<{ publicSignupEnabled: boolean }> {
+    if (env.useMockApi) {
+      return { publicSignupEnabled: true };
+    }
+    try {
+      const res = await httpClient.get<{ data: { publicSignupEnabled: boolean } }>('/auth/config');
+      return res.data.data;
+    } catch {
+      return { publicSignupEnabled: env.publicSignupEnabled };
+    }
+  },
+
+  async register(payload: RegisterPayload): Promise<AuthResponse> {
+    if (!env.useMockApi) {
+      const res = await httpClient.post<{ data: AuthResponse }>('/auth/register', payload);
+      setAccessToken(res.data.data.accessToken);
+      return res.data.data;
+    }
+    const db = getMockDb();
+    const normalizedEmail = payload.email.trim().toLowerCase();
+    if (db.users.some((u) => u.email.toLowerCase() === normalizedEmail)) {
+      throw new ApiError('An account with this email already exists', 409, 'CONFLICT');
+    }
+    const empRole = db.roles.find((r) => r.code === 'EMPLOYEE') ?? db.roles[db.roles.length - 1];
+    const now = new Date().toISOString();
+    const created: UserProfile = {
+      id: `user-${Date.now()}`,
+      employeeId: `EMP-${String(db.users.length + 1).padStart(4, '0')}`,
+      name: payload.name.trim(),
+      email: normalizedEmail,
+      mobileNumber: payload.mobileNumber?.trim() || '',
+      department: payload.department?.trim() || 'Operations',
+      designation: payload.designation?.trim() || 'Invoice Operator',
+      roleId: empRole.id,
+      roleCode: 'EMPLOYEE',
+      roleName: empRole.name,
+      status: 'ACTIVE',
+      emailVerified: false,
+      permissions: empRole.permissions,
+      preferences: {
+        themeMode: 'light',
+        accentColor: '#155EEF',
+        language: 'en',
+        timezone: 'Asia/Kolkata',
+        notifications: { inApp: true, email: true, sms: false, whatsapp: false },
+      },
+      lastLoginAt: now,
+      createdAt: now,
+    };
+    db.users.push(created);
+    appendMockAudit(db, created, 'USER_REGISTERED', 'USER', created.id, `Self-registered ${created.email}`);
+    saveMockDb(db);
+    const token = `mock-jwt-${created.id}`;
+    setAccessToken(token);
+    return { accessToken: token, user: created };
+  },
+
   async login(payload: LoginPayload): Promise<AuthResponse> {
     if (!env.useMockApi) {
       const res = await httpClient.post<{ data: AuthResponse }>('/auth/login', payload);

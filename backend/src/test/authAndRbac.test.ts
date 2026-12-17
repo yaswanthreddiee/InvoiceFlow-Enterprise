@@ -117,4 +117,44 @@ describe('Authentication & RBAC Integration (PostgreSQL + Express)', () => {
     expect((await request(app).get('/api/employees').set('Authorization', `Bearer ${adminToken}`)).status).toBe(200);
     expect((await request(app).get('/api/audit-logs').set('Authorization', `Bearer ${adminToken}`)).status).toBe(200);
   });
+
+  it('supports self-registration strictly with EMPLOYEE role when PUBLIC_SIGNUP_ENABLED is true and rejects duplicates', async () => {
+    const prev = env.PUBLIC_SIGNUP_ENABLED;
+    (env as { PUBLIC_SIGNUP_ENABLED: boolean }).PUBLIC_SIGNUP_ENABLED = true;
+    try {
+      const cfgRes = await request(app).get('/api/auth/config');
+      expect(cfgRes.status).toBe(200);
+      expect(cfgRes.body.data.publicSignupEnabled).toBe(true);
+
+      const signupRes = await request(app)
+        .post('/api/auth/register')
+        .send({
+          name: 'Self Registered Operator',
+          email: 'new.operator@example.com',
+          password: 'NewUser@1234',
+          roleCode: 'COMPANY_ADMIN', // Must be ignored by backend
+        });
+      expect(signupRes.status).toBe(201);
+      expect(signupRes.body.data.accessToken).toBeTruthy();
+      expect(signupRes.body.data.user.roleCode).toBe('EMPLOYEE');
+
+      // Duplicate email must fail cleanly with 409
+      const dupRes = await request(app)
+        .post('/api/auth/register')
+        .send({
+          name: 'Duplicate User',
+          email: 'new.operator@example.com',
+          password: 'NewUser@1234',
+        });
+      expect(dupRes.status).toBe(409);
+
+      // Registered user cannot access admin-only endpoints
+      const adminCheck = await request(app)
+        .get('/api/employees')
+        .set('Authorization', `Bearer ${signupRes.body.data.accessToken}`);
+      expect(adminCheck.status).toBe(403);
+    } finally {
+      (env as { PUBLIC_SIGNUP_ENABLED: boolean }).PUBLIC_SIGNUP_ENABLED = prev;
+    }
+  });
 });
