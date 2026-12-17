@@ -155,15 +155,16 @@ export const fileService = {
   },
 
   async buildSignedDownloadPath(fileId: string, userId: string): Promise<string> {
-    if (env.STORAGE_PROVIDER === 'S3') {
-      const prisma = await getPrisma();
-      const record = await prisma.storedFile.findUnique({ where: { id: fileId } });
-      if (record?.storageProvider === 'S3') {
-        const cmd = new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: record.storageKey });
-        return getSignedUrl(getS3Client(), cmd, { expiresIn: env.SIGNED_URL_TTL_SECONDS });
-      }
-    }
     const token = signFileDownloadToken(fileId, userId, env.SIGNED_URL_TTL_SECONDS);
     return `/api/files/${fileId}/download?token=${encodeURIComponent(token)}`;
+  },
+
+  async buildPresignedS3Url(fileId: string): Promise<string | null> {
+    if (env.STORAGE_PROVIDER !== 'S3') return null;
+    const prisma = await getPrisma();
+    const record = await prisma.storedFile.findUnique({ where: { id: fileId } });
+    if (record?.storageProvider !== 'S3') return null;
+    const cmd = new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: record.storageKey });
+    return getSignedUrl(getS3Client(), cmd, { expiresIn: env.SIGNED_URL_TTL_SECONDS });
   },
 };
