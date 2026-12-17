@@ -1,0 +1,37 @@
+sequenceDiagram
+    autonumber
+    actor User as Employee / Operator
+    participant UI as React Dynamic Form UI
+    participant API as Express API + RBAC
+    participant FormSvc as Dynamic Form & Calc Engine
+    participant DB as PostgreSQL
+    participant Queue as Job Queue / PDF Worker
+    participant Store as Private GCS/S3
+
+    User->>UI: Select published template from Gallery
+    UI->>API: GET /api/templates/:id/form-schema
+    API->>DB: Load active published template_version, sections, fields, calculations + company_settings
+    DB-->>API: Compiled schema + company autofill defaults
+    API-->>UI: Return FormSchema JSON
+
+    User->>UI: Pick customer & add product repeater rows
+    UI->>API: POST /api/templates/:id/calculate (debounced)
+    API->>FormSvc: Validate inputs & compute Decimal/GST breakdown
+    FormSvc-->>API: Authoritative totals, tax split, amount in words
+    API-->>UI: Update calculation summary & preview
+
+    User->>UI: Click "Finalize & Issue Invoice"
+    UI->>API: POST /api/invoices/:id/finalize (or create + finalize)
+    API->>FormSvc: Re-validate all rules, GST & safe expressions
+    API->>DB: BEGIN TRANSACTION
+    API->>DB: SELECT ... FOR UPDATE on invoice_sequences
+    DB-->>API: Next unique number (e.g., INV/2026-27/0042)
+    API->>DB: INSERT/UPDATE invoices (status=ISSUED), invoice_items, invoice_snapshots
+    API->>DB: INSERT audit_logs
+    API->>DB: COMMIT
+    API->>Queue: Enqueue/Run PDF generation from immutable snapshot
+    Queue->>Store: Upload PDF to private bucket + record files metadata
+    API-->>UI: 200 OK (Invoice issued + PDF ready / status)
+    UI->>API: GET /api/invoices/:id/pdf
+    API->>Store: Generate short-lived signed URL (or stream auth download)
+    Store-->>User: Download / Print / Share PDF

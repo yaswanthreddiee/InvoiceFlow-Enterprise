@@ -1,0 +1,42 @@
+flowchart TB
+    subgraph Entry["App Entry & Global Providers"]
+        Main["main.tsx"]
+        ThemeProvider["MUI ThemeProvider\n(Light/Dark Mode + Company Accent)"]
+        QueryProvider["React QueryClientProvider\n(Server State Cache & Retries)"]
+        AuthProvider["Auth & Permission Context\n(Session, Role, Effective Permissions)"]
+        Router["React Router v6\n(Protected & Permission-Guarded Routes)"]
+    end
+
+    subgraph LayoutShell["Application Shell"]
+        Sidebar["Role-Aware Sidebar\n(Dashboard, Invoices, Templates, Customers,\nProducts, Payments, Reports, Admin)"]
+        TopHeader["Top Header\n(Global Search, Quick Create, Notifications,\nProfile & Theme Toggle)"]
+        Breadcrumbs["Page Header & Breadcrumbs"]
+    end
+
+    subgraph FeatureModules["Feature Modules (src/features/*)"]
+        AuthUI["auth/\nLogin, Forgot/Reset Password,\nOptional Google OAuth Callback"]
+        DashUI["dashboard/\nRole Dashboards, KPIs, Quick Actions,\nDate Range Filters, Recent Invoices"]
+        GalleryUI["templates/gallery/\nCategory Tabs, Template Cards,\nPreview Modal, Use Template"]
+        BuilderUI["templates/builder/\nLayout Canvas, Sections & Fields Editor,\nConditional Logic, Safe Formula Builder,\nPDF Field Mapper, Version History"]
+        FormUI["invoices/form/\nDynamic Form Renderer, Section Stepper,\nCustomer/Product Autofill, Repeater Table,\nLive Calc Breakdown, Draft Auto-Save"]
+        PreviewUI["invoices/preview/\nHTML/PDF Preview, Zoom, Page Nav,\nDownload/Print/Share/Email/WhatsApp"]
+        InvMgmtUI["invoices/management/\nInvoice List & Filters, Finalize/Cancel,\nCredit/Debit Notes, Duplicate"]
+        CustProdUI["customers/ & products/\nMaster Lists, CSV Import/Export,\nRestricted Cost Visibility"]
+        PayUI["payments/\nPayment Dashboard, Multi-Payment Modal,\nReceipts, Overdue Tracking"]
+        RepUI["reports/\nSales, GST Summary, Outstanding,\nCharts, PDF/CSV/Excel Export"]
+        AdminUI["admin/\nEmployees, Role-Permission Matrix,\nCompany Profile, Invoice Settings,\nNumbering, Audit Logs"]
+    end
+
+    subgraph SharedCore["Shared UI & Client Infrastructure"]
+        APIClient["Axios/Fetch API Client\n(Credentials, Refresh Interceptor, Error Normalization)"]
+        DynEngine["Dynamic Schema Interpreter\n(Condition Evaluator, Zod Dynamic Validator,\nDebounced Server Calc Sync)"]
+        UIKit["Reusable MUI Components\n(DataTable, FormControls, CurrencyDisplay,\nStatusChip, ConfirmDialog, FileUpload)"]
+    end
+
+    Main --> ThemeProvider --> QueryProvider --> AuthProvider --> Router
+    Router --> LayoutShell
+    LayoutShell --> FeatureModules
+    FeatureModules --> SharedCore
+    FormUI --> DynEngine
+    BuilderUI --> DynEngine
+    SharedCore --> APIClient

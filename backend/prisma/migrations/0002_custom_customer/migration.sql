@@ -1,0 +1,2 @@
+ALTER TABLE invoices ALTER COLUMN customer_id DROP NOT NULL;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS custom_customer JSONB;

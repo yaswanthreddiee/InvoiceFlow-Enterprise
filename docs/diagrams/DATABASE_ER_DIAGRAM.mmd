@@ -1,0 +1,480 @@
+erDiagram
+    roles ||--o{ role_permissions : has
+    permissions ||--o{ role_permissions : granted_via
+    roles ||--o{ users : assigned_to
+    users ||--o{ user_permissions : overrides
+    permissions ||--o{ user_permissions : targeted_by
+    users ||--o{ user_sessions : owns
+    users ||--o{ password_reset_tokens : requests
+
+    company_settings ||--o{ branches : optionally_has
+    company_settings ||--o{ files : references_logo_sig
+
+    template_categories ||--o{ templates : categorizes
+    templates ||--o{ template_versions : has_versions
+    template_versions ||--o{ template_sections : defines
+    template_versions ||--o{ template_fields : contains
+    template_sections ||--o{ template_fields : groups
+    template_versions ||--o{ template_calculations : defines
+    template_versions ||--o{ template_mappings : maps_to_pdf
+    template_fields ||--o{ template_mappings : mapped_by
+    users ||--o{ templates : creates
+    users ||--o{ template_versions : authors_or_publishes
+
+    customers ||--o{ invoices : billed_to
+    users ||--o{ invoices : creates
+    templates ||--o{ invoices : uses_template
+    template_versions ||--o{ invoices : uses_version
+    branches ||--o{ invoice_sequences : scopes
+    invoice_sequences ||--o{ invoices : generates_number_for
+
+    invoices ||--o{ invoice_items : contains
+    products ||--o{ invoice_items : referenced_by
+    invoices ||--|| invoice_snapshots : freezes_state_in
+    invoices ||--o{ payments : receives
+    invoices ||--o{ credit_debit_notes : adjusted_by
+    credit_debit_notes ||--o{ credit_debit_note_items : details
+
+    invoices ||--o{ files : stores_pdfs
+    payments ||--o{ files : stores_receipts
+    templates ||--o{ files : stores_assets
+
+    users ||--o{ notifications : receives
+    users ||--o{ audit_logs : performs
+    invoices ||--o{ recurring_invoice_schedules : spawns_from
+    template_versions ||--o{ recurring_invoice_schedules : uses
+
+    roles {
+        uuid id PK
+        varchar code UK
+        varchar name
+        text description
+        boolean is_system
+        timestamp created_at
+    }
+
+    permissions {
+        uuid id PK
+        varchar code UK
+        varchar module
+        varchar action
+        text description
+    }
+
+    role_permissions {
+        uuid id PK
+        uuid role_id FK
+        uuid permission_id FK
+        boolean allowed
+    }
+
+    user_permissions {
+        uuid id PK
+        uuid user_id FK
+        uuid permission_id FK
+        boolean allowed
+    }
+
+    users {
+        uuid id PK
+        varchar employee_id UK
+        varchar name
+        varchar email UK
+        varchar mobile_number
+        varchar password_hash
+        varchar google_id
+        varchar department
+        varchar designation
+        uuid role_id FK
+        varchar status
+        boolean email_verified
+        jsonb preferences
+        timestamp last_login_at
+        timestamp deleted_at
+        timestamp created_at
+    }
+
+    user_sessions {
+        uuid id PK
+        uuid user_id FK
+        varchar token_hash UK
+        varchar ip_address
+        text user_agent
+        timestamp expires_at
+        timestamp revoked_at
+    }
+
+    password_reset_tokens {
+        uuid id PK
+        uuid user_id FK
+        varchar token_hash UK
+        timestamp expires_at
+        timestamp used_at
+    }
+
+    company_settings {
+        uuid id PK
+        varchar company_name
+        varchar registered_name
+        varchar gstin
+        varchar pan
+        text address
+        varchar state_code
+        varchar state_name
+        varchar pin_code
+        varchar phone
+        varchar email
+        varchar website
+        jsonb bank_details
+        varchar upi_id
+        varchar signatory_name
+        uuid logo_file_id FK
+        uuid signature_file_id FK
+        jsonb invoice_defaults
+        jsonb tax_defaults
+        timestamp updated_at
+    }
+
+    branches {
+        uuid id PK
+        uuid company_id FK
+        varchar code UK
+        varchar name
+        varchar gstin
+        text address
+        varchar state_code
+        varchar pin_code
+        boolean is_active
+    }
+
+    template_categories {
+        uuid id PK
+        varchar code UK
+        varchar name
+        text description
+        boolean is_system
+    }
+
+    templates {
+        uuid id PK
+        varchar code UK
+        varchar name
+        text description
+        uuid category_id FK
+        uuid active_version_id
+        varchar status
+        boolean supports_gst
+        varchar paper_size
+        jsonb allowed_role_ids
+        uuid created_by FK
+        timestamp deleted_at
+        timestamp updated_at
+    }
+
+    template_versions {
+        uuid id PK
+        uuid template_id FK
+        integer version_number
+        varchar status
+        jsonb layout_config
+        jsonb theme_config
+        jsonb numbering_override
+        uuid source_design_file_id FK
+        uuid created_by FK
+        uuid published_by FK
+        timestamp published_at
+        timestamp created_at
+    }
+
+    template_sections {
+        uuid id PK
+        uuid template_version_id FK
+        varchar section_key
+        varchar title
+        varchar section_type
+        integer display_order
+        boolean is_collapsible
+        jsonb visibility_rule
+    }
+
+    template_fields {
+        uuid id PK
+        uuid template_version_id FK
+        uuid section_id FK
+        varchar field_key
+        varchar label
+        varchar field_type
+        text placeholder
+        text description
+        boolean is_required
+        boolean is_readonly
+        boolean include_in_pdf
+        boolean include_in_calc
+        integer display_order
+        jsonb default_value
+        jsonb options_config
+        jsonb validation_rules
+        jsonb visibility_rule
+        jsonb repeater_columns
+    }
+
+    template_calculations {
+        uuid id PK
+        uuid template_version_id FK
+        varchar calc_key
+        varchar formula_name
+        varchar formula_type
+        varchar output_field_key
+        jsonb input_field_keys
+        varchar expression_ast
+        integer execution_order
+        integer decimal_precision
+        varchar rounding_mode
+        jsonb condition_rule
+        varchar tax_treatment
+        boolean is_visible
+    }
+
+    template_mappings {
+        uuid id PK
+        uuid template_version_id FK
+        uuid field_id FK
+        varchar source_key
+        varchar pdf_element_id
+        integer page_number
+        jsonb position_coords
+        jsonb style_overrides
+        varchar format_pattern
+        boolean is_required_mapping
+    }
+
+    customers {
+        uuid id PK
+        varchar customer_code UK
+        varchar name
+        varchar customer_type
+        varchar email
+        varchar mobile_number
+        varchar gstin
+        varchar pan
+        text billing_address
+        text shipping_address
+        varchar state_code
+        varchar state_name
+        varchar pin_code
+        text notes
+        boolean is_archived
+        timestamp deleted_at
+        timestamp created_at
+    }
+
+    products {
+        uuid id PK
+        varchar sku UK
+        varchar name
+        text description
+        varchar hsn_sac
+        varchar category
+        varchar unit
+        numeric selling_price
+        numeric cost_price
+        numeric gst_rate
+        varchar tax_preference
+        jsonb discount_settings
+        boolean is_active
+        timestamp deleted_at
+        timestamp created_at
+    }
+
+    invoice_sequences {
+        uuid id PK
+        varchar sequence_key UK
+        uuid branch_id FK
+        varchar prefix
+        varchar suffix
+        varchar financial_year
+        integer next_number
+        integer digit_count
+        varchar reset_rule
+        boolean is_active
+    }
+
+    invoices {
+        uuid id PK
+        varchar invoice_number UK
+        uuid template_id FK
+        uuid template_version_id FK
+        uuid customer_id FK
+        uuid branch_id FK
+        uuid sequence_id FK
+        uuid created_by FK
+        varchar document_status
+        varchar payment_status
+        date invoice_date
+        date due_date
+        varchar place_of_supply_code
+        boolean is_reverse_charge
+        varchar currency_code
+        numeric exchange_rate
+        numeric subtotal_amount
+        numeric discount_amount
+        numeric taxable_amount
+        numeric cgst_amount
+        numeric sgst_amount
+        numeric igst_amount
+        numeric utgst_amount
+        numeric additional_charges
+        numeric rounding_adjustment
+        numeric grand_total
+        numeric paid_amount
+        numeric outstanding_amount
+        jsonb dynamic_field_values
+        uuid latest_pdf_file_id FK
+        timestamp finalized_at
+        timestamp issued_at
+        timestamp cancelled_at
+        text cancel_reason
+        timestamp created_at
+    }
+
+    invoice_items {
+        uuid id PK
+        uuid invoice_id FK
+        uuid product_id FK
+        integer line_order
+        varchar item_name
+        text description
+        varchar hsn_sac
+        numeric quantity
+        varchar unit
+        numeric unit_price
+        varchar discount_type
+        numeric discount_value
+        numeric discount_amount
+        numeric gst_rate
+        varchar tax_treatment
+        boolean is_tax_inclusive
+        numeric taxable_amount
+        numeric cgst_amount
+        numeric sgst_amount
+        numeric igst_amount
+        numeric utgst_amount
+        numeric line_total
+        jsonb custom_columns
+    }
+
+    invoice_snapshots {
+        uuid id PK
+        uuid invoice_id UK
+        integer snapshot_version
+        jsonb company_snapshot
+        jsonb customer_snapshot
+        jsonb template_version_snapshot
+        jsonb calculation_breakdown
+        jsonb rendered_payload
+        varchar amount_in_words
+        timestamp captured_at
+    }
+
+    payments {
+        uuid id PK
+        uuid invoice_id FK
+        varchar payment_number UK
+        date payment_date
+        numeric amount
+        varchar payment_method
+        varchar transaction_reference
+        text notes
+        uuid receipt_file_id FK
+        uuid recorded_by FK
+        timestamp created_at
+    }
+
+    credit_debit_notes {
+        uuid id PK
+        varchar note_number UK
+        varchar note_type
+        uuid original_invoice_id FK
+        uuid customer_id FK
+        date note_date
+        text reason
+        varchar status
+        numeric subtotal_amount
+        numeric tax_amount
+        numeric total_amount
+        uuid pdf_file_id FK
+        uuid created_by FK
+        timestamp created_at
+    }
+
+    credit_debit_note_items {
+        uuid id PK
+        uuid note_id FK
+        uuid invoice_item_id FK
+        varchar description
+        varchar hsn_sac
+        numeric quantity
+        numeric unit_price
+        numeric gst_rate
+        numeric taxable_amount
+        numeric tax_amount
+        numeric line_total
+    }
+
+    files {
+        uuid id PK
+        varchar entity_type
+        uuid entity_id
+        varchar file_kind
+        varchar original_name
+        varchar mime_type
+        bigint file_size_bytes
+        varchar storage_provider
+        varchar storage_key UK
+        varchar checksum_sha256
+        integer version_number
+        boolean is_private
+        uuid uploaded_by FK
+        timestamp created_at
+    }
+
+    notifications {
+        uuid id PK
+        uuid user_id FK
+        varchar event_type
+        varchar channel
+        varchar title
+        text message
+        jsonb metadata
+        varchar delivery_status
+        timestamp read_at
+        timestamp created_at
+    }
+
+    audit_logs {
+        uuid id PK
+        uuid actor_user_id FK
+        varchar action
+        varchar entity_type
+        uuid entity_id
+        jsonb before_state
+        jsonb after_state
+        varchar ip_address
+        text user_agent
+        timestamp created_at
+    }
+
+    recurring_invoice_schedules {
+        uuid id PK
+        varchar schedule_name
+        uuid template_version_id FK
+        uuid customer_id FK
+        varchar frequency
+        date start_date
+        date end_date
+        date next_run_date
+        jsonb payload_template
+        boolean auto_email
+        boolean is_active
+        uuid created_by FK
+    }

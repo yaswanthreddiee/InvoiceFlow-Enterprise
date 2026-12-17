@@ -1,0 +1,46 @@
+flowchart LR
+    subgraph Actors["Actors"]
+        Admin["Company Admin /\nTemplate Manager"]
+        Operator["Employee / Accounts Mgr"]
+        Accounts["Accounts Manager"]
+    end
+
+    subgraph TemplateFlow["1. Template Configuration Flow"]
+        T1["Template Builder UI\n(Layout + Fields + Rules + PDF Map)"]
+        T2["Template Validation\n& Safe AST Verification"]
+        T3[("PostgreSQL:\ntemplates, template_versions,\nsections, fields, calcs, mappings")]
+        T4["Published Version\nImmutable Snapshot"]
+    end
+
+    subgraph InvoiceFlow["2. Dynamic Form & Invoice Generation Flow"]
+        I1["Select Published Template"]
+        I2["Dynamic Form Engine\n(Schema + Company/Customer/Product Autofill)"]
+        I3["Authoritative Calculation Engine\n(Decimal.js + GST CGST/SGST/IGST/UTGST)"]
+        I4["Transactional Finalizer\n(Row-Locked Sequence + Invoice + Items + Snapshot)"]
+        I5[("PostgreSQL:\ninvoices, invoice_items,\ninvoice_snapshots, invoice_sequences")]
+    end
+
+    subgraph PDFFlow["3. PDF & Storage Flow"]
+        P1["PDF Compiler\n(Snapshot + Template Layout + Field Mappings)"]
+        P2["Playwright / Chromium\n(HTML/CSS -> PDF + QR + Embedded Fonts)"]
+        P3[("Private Cloud Storage\n(GCS / S3)")]
+        P4["Authenticated Signed URL\n(Download / Print / Email / WhatsApp)"]
+    end
+
+    subgraph PaymentReportFlow["4. Payments, Adjustments & Reporting Flow"]
+        R1["Record Payment\n(Cash/UPI/Bank/Card/Cheque)"]
+        R2["Recalculate Paid/Outstanding &\nPayment Status (Unpaid/Partial/Paid/Overpaid)"]
+        R3["Credit / Debit Notes\n(Controlled Post-Issuance Adjustments)"]
+        R4["Reports & Analytics\n(Sales, GST Summary, Outstanding, CSV/Excel/PDF)"]
+        R5[("PostgreSQL:\npayments, credit_debit_notes,\naudit_logs, notifications")]
+    end
+
+    Admin --> T1 --> T2 --> T3 --> T4
+    Operator --> I1
+    T4 --> I2
+    I1 --> I2 --> I3 --> I4 --> I5
+    I5 --> P1 --> P2 --> P3 --> P4
+    Accounts --> R1 --> R2 --> R5
+    Accounts --> R3 --> R5
+    I5 --> R4
+    R5 --> R4

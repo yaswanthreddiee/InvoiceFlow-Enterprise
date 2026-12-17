@@ -1,0 +1,47 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build outputs
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Playwright / Chromium local caches
+playwright/.cache/
+test-results/
+playwright-report/
+
+# Local dev storage & temp uploads
+storage-local/
+storage-private/
+backend/storage-private/
+.pgdata/
+backend/.pgdata/
+.test-storage*/
+backend/.test-storage*/
+tmp/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.neon

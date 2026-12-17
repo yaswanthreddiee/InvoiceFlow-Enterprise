@@ -1,0 +1,68 @@
+flowchart TB
+    subgraph Clients["Client Layer (Responsive Web / Future Android)"]
+        WebApp["React.js + TypeScript + Material UI\n(React Router + React Query)"]
+        AndroidApp["Future Android Client\n(Consumes Same REST APIs)"]
+    end
+
+    subgraph Edge["Edge & Security Layer"]
+        ReverseProxy["HTTPS / Reverse Proxy (Nginx / Cloud LB)\nTLS Termination, Security Headers, Rate Limiting"]
+    end
+
+    subgraph AppCore["Backend Modular Monolith (Node.js + Express.js + TypeScript)"]
+        APIGateway["Express Router + AuthN/RBAC Middleware\n+ Request Validation (Zod)"]
+        
+        subgraph CoreModules["Domain Modules (Single-Company Scope)"]
+            AuthMod["Auth & Employee\nManagement"]
+            CompanyMod["Company Profile &\nApp Settings"]
+            TemplateMod["Template Gallery &\nBuilder + Versioning"]
+            FormMod["Dynamic Form\nGeneration Engine"]
+            CalcMod["Pricing, Safe Formula &\nGST Calculation Engine"]
+            InvoiceMod["Invoice, Customer &\nProduct Management"]
+            PaymentMod["Payment Tracking &\nCredit/Debit Notes"]
+            ReportMod["Reports & Analytics\n(CSV/Excel/PDF)"]
+            NotifAuditMod["Notifications &\nAudit Logging"]
+        end
+
+        PDFService["PDF Rendering Facade\n(HTML/CSS + Field Mapping)"]
+    end
+
+    subgraph AsyncLayer["Background Processing & Cache"]
+        Queue["Job Queue / Worker Pool\n(BullMQ + Redis or DB Outbox)"]
+        PDFWorker["Playwright / Headless Chromium\nPDF & Receipt Generator"]
+        NotifWorker["Notification & Recurring\nInvoice Worker"]
+    end
+
+    subgraph DataLayer["Data & Object Storage"]
+        Postgres[("PostgreSQL\nPrimary Transactional Store\n(ACID, Decimal Numeric, Snapshots)")]
+        Redis[("Redis (Optional)\nQueue Broker, Rate-Limit Store,\nTemplate Schema Cache")]
+        ObjectStorage[("Private Cloud Storage\n(GCS / Amazon S3)\nPDFs, Logos, Signatures, Imports")]
+    end
+
+    subgraph ExternalOptional["Optional / Future Integrations"]
+        EmailSMS["SMTP / Email / SMS /\nWhatsApp Providers"]
+        GoogleOAuth["Google OAuth 2.0\n(Optional SSO)"]
+        GSTIRP["GST IRP / E-Invoicing /\nE-Way Bill (Future Phase)"]
+    end
+
+    WebApp -->|HTTPS JSON / Signed URLs| ReverseProxy
+    AndroidApp -.->|HTTPS JSON| ReverseProxy
+    ReverseProxy --> APIGateway
+    APIGateway --> CoreModules
+
+    CoreModules -->|ACID Transactions| Postgres
+    TemplateMod -->|Cache Published Schemas| Redis
+    APIGateway -->|Rate Limit / Sessions| Redis
+
+    InvoiceMod --> PDFService
+    PaymentMod --> PDFService
+    PDFService -->|Sync or Enqueue Job| Queue
+    Queue --> PDFWorker
+    Queue --> NotifWorker
+    PDFWorker -->|Store Private PDF| ObjectStorage
+    CompanyMod -->|Logos & Signatures| ObjectStorage
+    TemplateMod -->|Uploaded Designs| ObjectStorage
+    InvoiceMod -->|Signed Download URLs| ObjectStorage
+
+    NotifWorker --> EmailSMS
+    AuthMod -.-> GoogleOAuth
+    InvoiceMod -.-> GSTIRP

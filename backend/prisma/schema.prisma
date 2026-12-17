@@ -1,0 +1,623 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// 1. AUTHENTICATION & ACCESS CONTROL (RBAC)
+// ============================================================================
+
+model Role {
+  id              String           @id @default(uuid()) @db.Uuid
+  code            String           @unique @db.VarChar(50)
+  name            String           @db.VarChar(100)
+  description     String?          @db.Text
+  isSystem        Boolean          @default(false) @map("is_system")
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz()
+  users           User[]
+  rolePermissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id              String           @id @default(uuid()) @db.Uuid
+  code            String           @unique @db.VarChar(80)
+  module          String           @db.VarChar(50)
+  action          String           @db.VarChar(50)
+  description     String?          @db.Text
+  rolePermissions RolePermission[]
+  userPermissions UserPermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String     @id @default(uuid()) @db.Uuid
+  roleId       String     @map("role_id") @db.Uuid
+  permissionId String     @map("permission_id") @db.Uuid
+  allowed      Boolean    @default(true)
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserPermission {
+  id           String     @id @default(uuid()) @db.Uuid
+  userId       String     @map("user_id") @db.Uuid
+  permissionId String     @map("permission_id") @db.Uuid
+  allowed      Boolean
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, permissionId])
+  @@map("user_permissions")
+}
+
+model User {
+  id                  String               @id @default(uuid()) @db.Uuid
+  employeeId          String               @unique @map("employee_id") @db.VarChar(50)
+  name                String               @db.VarChar(150)
+  email               String               @unique @db.VarChar(255)
+  mobileNumber        String?              @map("mobile_number") @db.VarChar(20)
+  passwordHash        String?              @map("password_hash") @db.VarChar(255)
+  googleId            String?              @unique @map("google_id") @db.VarChar(255)
+  department          String?              @db.VarChar(100)
+  designation         String?              @db.VarChar(100)
+  roleId              String               @map("role_id") @db.Uuid
+  status              String               @default("ACTIVE") @db.VarChar(20)
+  emailVerified       Boolean              @default(false) @map("email_verified")
+  preferences         Json                 @default("{}")
+  lastLoginAt         DateTime?            @map("last_login_at") @db.Timestamptz()
+  deletedAt           DateTime?            @map("deleted_at") @db.Timestamptz()
+  createdAt           DateTime             @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt           DateTime             @updatedAt @map("updated_at") @db.Timestamptz()
+
+  role                Role                 @relation(fields: [roleId], references: [id])
+  userPermissions     UserPermission[]
+  sessions            UserSession[]
+  passwordResetTokens PasswordResetToken[]
+  createdTemplates    Template[]           @relation("TemplateCreator")
+  createdVersions     TemplateVersion[]    @relation("VersionCreator")
+  publishedVersions   TemplateVersion[]    @relation("VersionPublisher")
+  createdInvoices     Invoice[]            @relation("InvoiceCreator")
+  recordedPayments    Payment[]            @relation("PaymentRecorder")
+  createdNotes        CreditDebitNote[]    @relation("NoteCreator")
+  notifications       Notification[]
+  auditLogs           AuditLog[]
+  uploadedFiles       StoredFile[]
+
+  @@index([roleId, status])
+  @@map("users")
+}
+
+model UserSession {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash") @db.VarChar(128)
+  ipAddress String?   @map("ip_address") @db.VarChar(64)
+  userAgent String?   @map("user_agent") @db.Text
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz()
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz()
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("user_sessions")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash") @db.VarChar(128)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz()
+  usedAt    DateTime? @map("used_at") @db.Timestamptz()
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("password_reset_tokens")
+}
+
+// ============================================================================
+// 2. COMPANY PROFILE & NUMBERING CONFIGURATION
+// ============================================================================
+
+model CompanySetting {
+  id              String   @id @default(uuid()) @db.Uuid
+  companyName     String   @map("company_name") @db.VarChar(200)
+  registeredName  String   @map("registered_name") @db.VarChar(200)
+  gstin           String?  @db.VarChar(15)
+  pan             String?  @db.VarChar(10)
+  address         String   @db.Text
+  stateCode       String   @map("state_code") @db.VarChar(5)
+  stateName       String   @map("state_name") @db.VarChar(100)
+  pinCode         String   @map("pin_code") @db.VarChar(10)
+  phone           String?  @db.VarChar(30)
+  email           String?  @db.VarChar(255)
+  website         String?  @db.VarChar(255)
+  bankDetails     Json     @default("{}") @map("bank_details")
+  upiId           String?  @map("upi_id") @db.VarChar(100)
+  signatoryName   String?  @map("signatory_name") @db.VarChar(150)
+  logoFileId      String?  @map("logo_file_id") @db.Uuid
+  signatureFileId String?  @map("signature_file_id") @db.Uuid
+  invoiceDefaults Json     @default("{}") @map("invoice_defaults")
+  taxDefaults     Json     @default("{}") @map("tax_defaults")
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  @@map("company_settings")
+}
+
+model InvoiceSequence {
+  id              String    @id @default(uuid()) @db.Uuid
+  sequenceKey     String    @unique @map("sequence_key") @db.VarChar(80)
+  prefix          String    @default("INV/") @db.VarChar(30)
+  suffix          String    @default("") @db.VarChar(30)
+  financialYear   String    @map("financial_year") @db.VarChar(15)
+  startingNumber  Int       @default(1) @map("starting_number")
+  nextNumber      Int       @default(1) @map("next_number")
+  digitCount      Int       @default(4) @map("digit_count")
+  resetRule       String    @default("FINANCIAL_YEAR") @map("reset_rule") @db.VarChar(20)
+  lastResetPeriod String?   @map("last_reset_period") @db.VarChar(20)
+  isActive        Boolean   @default(true) @map("is_active")
+  invoices        Invoice[]
+
+  @@map("invoice_sequences")
+}
+
+// ============================================================================
+// 3. DYNAMIC TEMPLATE ENGINE & VERSIONING
+// ============================================================================
+
+model TemplateCategory {
+  id          String     @id @default(uuid()) @db.Uuid
+  code        String     @unique @db.VarChar(50)
+  name        String     @db.VarChar(100)
+  description String?    @db.Text
+  isSystem    Boolean    @default(false) @map("is_system")
+  templates   Template[]
+
+  @@map("template_categories")
+}
+
+model Template {
+  id              String            @id @default(uuid()) @db.Uuid
+  code            String            @unique @db.VarChar(80)
+  name            String            @db.VarChar(150)
+  description     String?           @db.Text
+  categoryId      String            @map("category_id") @db.Uuid
+  activeVersionId String?           @map("active_version_id") @db.Uuid
+  status          String            @default("DRAFT") @db.VarChar(20)
+  supportsGst     Boolean           @default(true) @map("supports_gst")
+  defaultCurrency String            @default("INR") @map("default_currency") @db.VarChar(3)
+  paperSize       String            @default("A4") @map("paper_size") @db.VarChar(20)
+  orientation     String            @default("portrait") @db.VarChar(20)
+  accentColor     String            @default("#155EEF") @map("accent_color") @db.VarChar(20)
+  allowedRoleIds  Json              @default("[]") @map("allowed_role_ids")
+  createdById     String            @map("created_by") @db.Uuid
+  deletedAt       DateTime?         @map("deleted_at") @db.Timestamptz()
+  createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt       DateTime          @updatedAt @map("updated_at") @db.Timestamptz()
+
+  category  TemplateCategory  @relation(fields: [categoryId], references: [id])
+  createdBy User              @relation("TemplateCreator", fields: [createdById], references: [id])
+  versions  TemplateVersion[]
+  invoices  Invoice[]
+
+  @@index([status, categoryId])
+  @@map("templates")
+}
+
+model TemplateVersion {
+  id                 String    @id @default(uuid()) @db.Uuid
+  templateId         String    @map("template_id") @db.Uuid
+  versionNumber      Int       @map("version_number")
+  status             String    @default("DRAFT") @db.VarChar(20)
+  layoutConfig       Json      @default("[]") @map("layout_config")
+  themeConfig        Json      @default("{}") @map("theme_config")
+  changeNote         String?   @map("change_note") @db.Text
+  createdById        String    @map("created_by") @db.Uuid
+  publishedById      String?   @map("published_by") @db.Uuid
+  publishedAt        DateTime? @map("published_at") @db.Timestamptz()
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+
+  template     Template              @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  createdBy    User                  @relation("VersionCreator", fields: [createdById], references: [id])
+  publishedBy  User?                 @relation("VersionPublisher", fields: [publishedById], references: [id])
+  sections     TemplateSection[]
+  fields       TemplateField[]
+  calculations TemplateCalculation[]
+  mappings     TemplateMapping[]
+  invoices     Invoice[]
+
+  @@unique([templateId, versionNumber])
+  @@map("template_versions")
+}
+
+model TemplateSection {
+  id                String          @id @default(uuid()) @db.Uuid
+  templateVersionId String          @map("template_version_id") @db.Uuid
+  sectionKey        String          @map("section_key") @db.VarChar(80)
+  title             String          @db.VarChar(150)
+  sectionType       String          @default("STANDARD") @map("section_type") @db.VarChar(20)
+  displayOrder      Int             @map("display_order")
+  columns           Int             @default(2)
+  isCollapsible     Boolean         @default(false) @map("is_collapsible")
+  visibilityRule    Json?           @map("visibility_rule")
+
+  templateVersion TemplateVersion @relation(fields: [templateVersionId], references: [id], onDelete: Cascade)
+  fields          TemplateField[]
+
+  @@unique([templateVersionId, sectionKey])
+  @@map("template_sections")
+}
+
+model TemplateField {
+  id                String          @id @default(uuid()) @db.Uuid
+  templateVersionId String          @map("template_version_id") @db.Uuid
+  sectionId         String          @map("section_id") @db.Uuid
+  fieldKey          String          @map("field_key") @db.VarChar(80)
+  label             String          @db.VarChar(150)
+  fieldType         String          @map("field_type") @db.VarChar(30)
+  placeholder       String?         @db.VarChar(255)
+  description       String?         @db.Text
+  isRequired        Boolean         @default(false) @map("is_required")
+  isReadOnly        Boolean         @default(false) @map("is_readonly")
+  includeInPdf      Boolean         @default(true) @map("include_in_pdf")
+  includeInCalc     Boolean         @default(false) @map("include_in_calc")
+  displayOrder      Int             @map("display_order")
+  colSpan           Int             @default(6) @map("col_span")
+  defaultValue      Json?           @map("default_value")
+  optionsConfig     Json?           @map("options_config")
+  validationRules   Json?           @map("validation_rules")
+  visibilityRule    Json?           @map("visibility_rule")
+  requiredRule      Json?           @map("required_rule")
+  repeaterColumns   Json?           @map("repeater_columns")
+
+  templateVersion TemplateVersion   @relation(fields: [templateVersionId], references: [id], onDelete: Cascade)
+  section         TemplateSection   @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  mappings        TemplateMapping[]
+
+  @@unique([templateVersionId, fieldKey])
+  @@map("template_fields")
+}
+
+model TemplateCalculation {
+  id                String          @id @default(uuid()) @db.Uuid
+  templateVersionId String          @map("template_version_id") @db.Uuid
+  calcKey           String          @map("calc_key") @db.VarChar(80)
+  formulaName       String          @map("formula_name") @db.VarChar(150)
+  formulaType       String          @map("formula_type") @db.VarChar(30)
+  outputFieldKey    String          @map("output_field_key") @db.VarChar(80)
+  inputFieldKeys    Json            @default("[]") @map("input_field_keys")
+  expressionAst     String          @map("expression_ast") @db.Text
+  executionOrder    Int             @map("execution_order")
+  decimalPrecision  Int             @default(2) @map("decimal_precision")
+  roundingMode      String          @default("HALF_UP") @map("rounding_mode") @db.VarChar(20)
+  taxTreatment      String?         @map("tax_treatment") @db.VarChar(30)
+  isVisible         Boolean         @default(true) @map("is_visible")
+
+  templateVersion TemplateVersion @relation(fields: [templateVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([templateVersionId, calcKey])
+  @@map("template_calculations")
+}
+
+model TemplateMapping {
+  id                String          @id @default(uuid()) @db.Uuid
+  templateVersionId String          @map("template_version_id") @db.Uuid
+  fieldId           String?         @map("field_id") @db.Uuid
+  sourceKey         String          @map("source_key") @db.VarChar(120)
+  pdfElementId      String          @map("pdf_element_id") @db.VarChar(100)
+  label             String          @db.VarChar(120)
+  pageNumber        Int             @default(1) @map("page_number")
+  formatPattern     String?         @map("format_pattern") @db.VarChar(60)
+  isRequiredMapping Boolean         @default(false) @map("is_required_mapping")
+
+  templateVersion TemplateVersion @relation(fields: [templateVersionId], references: [id], onDelete: Cascade)
+  field           TemplateField?  @relation(fields: [fieldId], references: [id], onDelete: SetNull)
+
+  @@unique([templateVersionId, pdfElementId])
+  @@map("template_mappings")
+}
+
+// ============================================================================
+// 4. BUSINESS ENTITIES (CUSTOMERS & PRODUCTS)
+// ============================================================================
+
+model Customer {
+  id              String            @id @default(uuid()) @db.Uuid
+  customerCode    String            @unique @map("customer_code") @db.VarChar(50)
+  name            String            @db.VarChar(200)
+  customerType    String            @map("customer_type") @db.VarChar(30)
+  email           String?           @db.VarChar(255)
+  mobileNumber    String?           @map("mobile_number") @db.VarChar(20)
+  gstin           String?           @db.VarChar(15)
+  pan             String?           @db.VarChar(10)
+  billingAddress  String            @map("billing_address") @db.Text
+  shippingAddress String?           @map("shipping_address") @db.Text
+  stateCode       String            @map("state_code") @db.VarChar(5)
+  stateName       String            @map("state_name") @db.VarChar(100)
+  pinCode         String            @map("pin_code") @db.VarChar(10)
+  notes           String?           @db.Text
+  isArchived      Boolean           @default(false) @map("is_archived")
+  deletedAt       DateTime?         @map("deleted_at") @db.Timestamptz()
+  createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt       DateTime          @updatedAt @map("updated_at") @db.Timestamptz()
+
+  invoices Invoice[]
+  notesRel CreditDebitNote[]
+
+  @@index([name])
+  @@index([gstin])
+  @@map("customers")
+}
+
+model Product {
+  id                     String        @id @default(uuid()) @db.Uuid
+  sku                    String        @unique @db.VarChar(80)
+  name                   String        @db.VarChar(200)
+  description            String?       @db.Text
+  hsnSac                 String        @map("hsn_sac") @db.VarChar(16)
+  category               String        @db.VarChar(100)
+  unit                   String        @default("NOS") @db.VarChar(30)
+  sellingPrice           Decimal       @map("selling_price") @db.Decimal(18, 4)
+  costPrice              Decimal?      @map("cost_price") @db.Decimal(18, 4)
+  gstRate                Decimal       @default(18) @map("gst_rate") @db.Decimal(5, 2)
+  taxPreference          String        @default("TAXABLE") @map("tax_preference") @db.VarChar(30)
+  defaultDiscountPercent Decimal       @default(0) @map("default_discount_percent") @db.Decimal(5, 2)
+  isActive               Boolean       @default(true) @map("is_active")
+  deletedAt              DateTime?     @map("deleted_at") @db.Timestamptz()
+  createdAt              DateTime      @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt              DateTime      @updatedAt @map("updated_at") @db.Timestamptz()
+
+  invoiceItems InvoiceItem[]
+
+  @@index([name])
+  @@map("products")
+}
+
+// ============================================================================
+// 5. INVOICES, ITEMS, SNAPSHOTS, PAYMENTS & NOTES
+// ============================================================================
+
+model Invoice {
+  id                   String    @id @default(uuid()) @db.Uuid
+  invoiceNumber        String?   @unique @map("invoice_number") @db.VarChar(80)
+  templateId           String    @map("template_id") @db.Uuid
+  templateVersionId    String    @map("template_version_id") @db.Uuid
+  customerId           String?   @map("customer_id") @db.Uuid
+  customCustomer       Json?     @map("custom_customer")
+  sequenceId           String?   @map("sequence_id") @db.Uuid
+  createdById          String    @map("created_by") @db.Uuid
+  documentStatus       String    @default("DRAFT") @map("document_status") @db.VarChar(20)
+  paymentStatus        String    @default("UNPAID") @map("payment_status") @db.VarChar(20)
+  invoiceDate          DateTime  @map("invoice_date") @db.Date
+  dueDate              DateTime? @map("due_date") @db.Date
+  placeOfSupplyCode    String    @map("place_of_supply_code") @db.VarChar(5)
+  isReverseCharge      Boolean   @default(false) @map("is_reverse_charge")
+  currencyCode         String    @default("INR") @map("currency_code") @db.VarChar(3)
+  exchangeRate         Decimal   @default(1) @map("exchange_rate") @db.Decimal(14, 6)
+  invoiceDiscountType  String    @default("NONE") @map("invoice_discount_type") @db.VarChar(15)
+  invoiceDiscountValue Decimal   @default(0) @map("invoice_discount_value") @db.Decimal(18, 4)
+  subtotalAmount       Decimal   @default(0) @map("subtotal_amount") @db.Decimal(18, 2)
+  discountAmount       Decimal   @default(0) @map("discount_amount") @db.Decimal(18, 2)
+  taxableAmount        Decimal   @default(0) @map("taxable_amount") @db.Decimal(18, 2)
+  cgstAmount           Decimal   @default(0) @map("cgst_amount") @db.Decimal(18, 2)
+  sgstAmount           Decimal   @default(0) @map("sgst_amount") @db.Decimal(18, 2)
+  igstAmount           Decimal   @default(0) @map("igst_amount") @db.Decimal(18, 2)
+  utgstAmount          Decimal   @default(0) @map("utgst_amount") @db.Decimal(18, 2)
+  additionalCharges    Decimal   @default(0) @map("additional_charges") @db.Decimal(18, 2)
+  roundingAdjustment   Decimal   @default(0) @map("rounding_adjustment") @db.Decimal(10, 2)
+  grandTotal           Decimal   @default(0) @map("grand_total") @db.Decimal(18, 2)
+  paidAmount           Decimal   @default(0) @map("paid_amount") @db.Decimal(18, 2)
+  outstandingAmount    Decimal   @default(0) @map("outstanding_amount") @db.Decimal(18, 2)
+  dynamicFieldValues   Json      @default("{}") @map("dynamic_field_values")
+  notes                String?   @db.Text
+  termsAndConditions   String?   @map("terms_and_conditions") @db.Text
+  latestPdfFileId      String?   @map("latest_pdf_file_id") @db.Uuid
+  finalizedAt          DateTime? @map("finalized_at") @db.Timestamptz()
+  issuedAt             DateTime? @map("issued_at") @db.Timestamptz()
+  cancelledAt          DateTime? @map("cancelled_at") @db.Timestamptz()
+  cancelReason         String?   @map("cancel_reason") @db.Text
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt            DateTime  @updatedAt @map("updated_at") @db.Timestamptz()
+
+  template        Template          @relation(fields: [templateId], references: [id])
+  templateVersion TemplateVersion   @relation(fields: [templateVersionId], references: [id])
+  customer        Customer?         @relation(fields: [customerId], references: [id])
+  sequence        InvoiceSequence?  @relation(fields: [sequenceId], references: [id])
+  createdBy       User              @relation("InvoiceCreator", fields: [createdById], references: [id])
+  items           InvoiceItem[]
+  snapshot        InvoiceSnapshot?
+  payments        Payment[]
+  creditDebitNotes CreditDebitNote[]
+
+  @@index([documentStatus, paymentStatus])
+  @@index([invoiceDate])
+  @@index([customerId])
+  @@index([createdById])
+  @@map("invoices")
+}
+
+model InvoiceItem {
+  id             String  @id @default(uuid()) @db.Uuid
+  invoiceId      String  @map("invoice_id") @db.Uuid
+  productId      String? @map("product_id") @db.Uuid
+  lineOrder      Int     @map("line_order")
+  itemName       String  @map("item_name") @db.VarChar(250)
+  description    String? @db.Text
+  hsnSac         String  @map("hsn_sac") @db.VarChar(16)
+  quantity       Decimal @db.Decimal(14, 4)
+  unit           String  @db.VarChar(30)
+  unitPrice      Decimal @map("unit_price") @db.Decimal(18, 4)
+  discountType   String  @default("NONE") @map("discount_type") @db.VarChar(15)
+  discountValue  Decimal @default(0) @map("discount_value") @db.Decimal(18, 4)
+  discountAmount Decimal @default(0) @map("discount_amount") @db.Decimal(18, 2)
+  gstRate        Decimal @default(0) @map("gst_rate") @db.Decimal(5, 2)
+  taxTreatment   String  @default("TAXABLE") @map("tax_treatment") @db.VarChar(20)
+  isTaxInclusive Boolean @default(false) @map("is_tax_inclusive")
+  taxableAmount  Decimal @map("taxable_amount") @db.Decimal(18, 2)
+  cgstAmount     Decimal @default(0) @map("cgst_amount") @db.Decimal(18, 2)
+  sgstAmount     Decimal @default(0) @map("sgst_amount") @db.Decimal(18, 2)
+  igstAmount     Decimal @default(0) @map("igst_amount") @db.Decimal(18, 2)
+  utgstAmount    Decimal @default(0) @map("utgst_amount") @db.Decimal(18, 2)
+  lineTotal      Decimal @map("line_total") @db.Decimal(18, 2)
+  customColumns  Json    @default("{}") @map("custom_columns")
+
+  invoice Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@map("invoice_items")
+}
+
+model InvoiceSnapshot {
+  id                      String   @id @default(uuid()) @db.Uuid
+  invoiceId               String   @unique @map("invoice_id") @db.Uuid
+  snapshotVersion         Int      @default(1) @map("snapshot_version")
+  companySnapshot         Json     @map("company_snapshot")
+  customerSnapshot        Json     @map("customer_snapshot")
+  templateVersionSnapshot Json     @map("template_version_snapshot")
+  calculationBreakdown    Json     @map("calculation_breakdown")
+  renderedPayload         Json     @map("rendered_payload")
+  amountInWords           String   @map("amount_in_words") @db.VarChar(500)
+  capturedAt              DateTime @default(now()) @map("captured_at") @db.Timestamptz()
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@map("invoice_snapshots")
+}
+
+model Payment {
+  id                   String   @id @default(uuid()) @db.Uuid
+  invoiceId            String   @map("invoice_id") @db.Uuid
+  paymentNumber        String   @unique @map("payment_number") @db.VarChar(60)
+  paymentDate          DateTime @map("payment_date") @db.Date
+  amount               Decimal  @db.Decimal(18, 2)
+  paymentMethod        String   @map("payment_method") @db.VarChar(30)
+  transactionReference String?  @map("transaction_reference") @db.VarChar(120)
+  notes                String?  @db.Text
+  status               String   @default("COMPLETED") @db.VarChar(20)
+  reversalReason       String?  @map("reversal_reason") @db.Text
+  receiptFileId        String?  @map("receipt_file_id") @db.Uuid
+  recordedById         String   @map("recorded_by") @db.Uuid
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  invoice    Invoice @relation(fields: [invoiceId], references: [id])
+  recordedBy User    @relation("PaymentRecorder", fields: [recordedById], references: [id])
+
+  @@index([invoiceId, paymentDate])
+  @@map("payments")
+}
+
+model CreditDebitNote {
+  id                String   @id @default(uuid()) @db.Uuid
+  noteNumber        String   @unique @map("note_number") @db.VarChar(80)
+  noteType          String   @map("note_type") @db.VarChar(15)
+  originalInvoiceId String   @map("original_invoice_id") @db.Uuid
+  customerId        String   @map("customer_id") @db.Uuid
+  noteDate          DateTime @map("note_date") @db.Date
+  reason            String   @db.Text
+  status            String   @default("ISSUED") @db.VarChar(20)
+  subtotalAmount    Decimal  @map("subtotal_amount") @db.Decimal(18, 2)
+  taxRate           Decimal  @default(18) @map("tax_rate") @db.Decimal(5, 2)
+  taxAmount         Decimal  @map("tax_amount") @db.Decimal(18, 2)
+  totalAmount       Decimal  @map("total_amount") @db.Decimal(18, 2)
+  createdById       String   @map("created_by") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  originalInvoice Invoice  @relation(fields: [originalInvoiceId], references: [id])
+  customer        Customer @relation(fields: [customerId], references: [id])
+  createdBy       User     @relation("NoteCreator", fields: [createdById], references: [id])
+
+  @@map("credit_debit_notes")
+}
+
+// ============================================================================
+// 6. FILES, NOTIFICATIONS, AUDIT LOGS & BACKGROUND JOBS
+// ============================================================================
+
+model StoredFile {
+  id              String   @id @default(uuid()) @db.Uuid
+  entityType      String   @map("entity_type") @db.VarChar(40)
+  entityId        String   @map("entity_id") @db.Uuid
+  fileKind        String   @map("file_kind") @db.VarChar(40)
+  originalName    String   @map("original_name") @db.VarChar(255)
+  mimeType        String   @map("mime_type") @db.VarChar(100)
+  fileSizeBytes   Int      @map("file_size_bytes")
+  storageProvider String   @default("LOCAL_PRIVATE") @map("storage_provider") @db.VarChar(20)
+  storageKey      String   @unique @map("storage_key") @db.VarChar(500)
+  checksumSha256  String   @map("checksum_sha256") @db.VarChar(64)
+  versionNumber   Int      @default(1) @map("version_number")
+  isPrivate       Boolean  @default(true) @map("is_private")
+  uploadedById    String?  @map("uploaded_by") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  uploadedBy User? @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@map("files")
+}
+
+model Notification {
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  eventType      String    @map("event_type") @db.VarChar(50)
+  channel        String    @default("IN_APP") @db.VarChar(20)
+  title          String    @db.VarChar(200)
+  message        String    @db.Text
+  linkTo         String?   @map("link_to") @db.VarChar(255)
+  metadata       Json      @default("{}")
+  deliveryStatus String    @default("SENT") @map("delivery_status") @db.VarChar(20)
+  readAt         DateTime? @map("read_at") @db.Timestamptz()
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  action      String   @db.VarChar(80)
+  entityType  String   @map("entity_type") @db.VarChar(50)
+  entityId    String?  @map("entity_id") @db.VarChar(100)
+  summary     String   @db.Text
+  beforeState Json?    @map("before_state")
+  afterState  Json?    @map("after_state")
+  ipAddress   String?  @map("ip_address") @db.VarChar(64)
+  userAgent   String?  @map("user_agent") @db.Text
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  actor User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([actorUserId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model BackgroundJob {
+  id        String    @id @default(uuid()) @db.Uuid
+  jobType   String    @map("job_type") @db.VarChar(60)
+  payload   Json
+  status    String    @default("PENDING") @db.VarChar(20)
+  attempts  Int       @default(0)
+  lastError String?   @map("last_error") @db.Text
+  runAt     DateTime  @default(now()) @map("run_at") @db.Timestamptz()
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+
+  @@index([status, runAt])
+  @@map("background_jobs")
+}

@@ -1,0 +1,44 @@
+flowchart TB
+    subgraph HTTP["HTTP Transport Layer (Express.js)"]
+        ReqPipeline["Helmet, CORS, Body Parser, Request ID,\nRate Limiter, Input Sanitizer"]
+        AuthMW["JWT / Session Auth Middleware"]
+        RBACMW["Dynamic Permission Guard Middleware\n(requirePermission('invoice:finalize'))"]
+        ErrorMW["Global Error Handler & Structured Logger"]
+    end
+
+    subgraph Modules["Modular Monolith (src/modules/*)"]
+        AuthMod["auth/\nLogin, Logout, Reset Password,\nGoogle OAuth, Session Mgmt"]
+        EmpMod["employees/\nEmployee CRUD, Role Assignment,\nPermission Overrides, Activity"]
+        CompMod["company/\nCompany Profile, Branches,\nInvoice & App Settings"]
+        TmplMod["templates/\nTemplate CRUD, Layout, Sections,\nFields, Versioning, Publish/Rollback"]
+        FormMod["dynamic-forms/\nSchema Compiler, Field Validator,\nCondition Evaluator"]
+        CalcMod["calculations/\nDecimal.js Engine, Safe AST Parser,\nGST (CGST/SGST/IGST/UTGST), Rounding"]
+        InvMod["invoices/\nDrafts, Atomic Numbering, Finalization,\nSnapshots, Credit/Debit Notes, Recurring"]
+        PDFMod["pdf/\nTemplate-to-HTML Compiler,\nPlaywright Renderer, QR Generator"]
+        CustMod["customers/\nCustomer CRUD, CSV Import/Export,\nOutstanding Balance"]
+        ProdMod["products/\nProduct/Service CRUD, HSN/SAC,\nRestricted Cost Price Guard"]
+        PayMod["payments/\nPayment Recording, Overpaid/Partial Rules,\nReceipt PDF Generation"]
+        RepMod["reports/\nSales, GST Summary, Outstanding,\nAnalytics, CSV/Excel/PDF Export"]
+        NotifMod["notifications/\nIn-App, Email, SMS/WhatsApp Adapters,\nUser Preferences"]
+        AuditMod["audit/\nImmutable Activity & Financial\nChange Logs"]
+    end
+
+    subgraph SharedInfra["Shared Infrastructure (src/shared/*)"]
+        DBPool["PostgreSQL Pool / ORM + Transactions\n(Serializable/Row-Locked Sequences)"]
+        StorageAdapter["Object Storage Adapter\n(GCS / S3 Signed URLs & Private Buckets)"]
+        JobDispatcher["Job Queue Dispatcher\n(Async PDF, Email, Bulk Export, Recurring)"]
+        CryptoUtil["Argon2/Bcrypt, AES-256 Field Encryption,\nHMAC Tokens"]
+    end
+
+    ReqPipeline --> AuthMW --> RBACMW --> Modules
+    Modules --> ErrorMW
+    InvMod --> CalcMod
+    InvMod --> FormMod
+    InvMod --> PDFMod
+    InvMod --> AuditMod
+    PayMod --> InvMod
+    PayMod --> PDFMod
+    PayMod --> AuditMod
+    TmplMod --> FormMod
+    TmplMod --> CalcMod
+    Modules --> SharedInfra
