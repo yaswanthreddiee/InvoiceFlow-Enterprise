@@ -1,5 +1,10 @@
 FROM node:20-bookworm-slim AS builder
 
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openssl \
+    ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 COPY package*.json ./
 COPY prisma ./prisma
@@ -13,9 +18,10 @@ RUN npx tsc -p tsconfig.vercel.json && node -e "const fs=require('fs');fs.cpSync
 
 FROM node:20-bookworm-slim AS runner
 
-# Install Chromium and Unicode fonts (including Devanagari & Telugu) for Playwright PDF rendering
+# Install Chromium, OpenSSL 3, and Unicode fonts (including Devanagari & Telugu) for Playwright PDF rendering
 RUN apt-get update && apt-get install -y --no-install-recommends \
     chromium \
+    openssl \
     fonts-noto-core \
     fonts-noto-extra \
     ca-certificates \
