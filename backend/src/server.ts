@@ -28,15 +28,16 @@ async function bootstrap() {
   }
 
   // Idempotently ensure performance indexes and archive obsolete demo templates without blocking startup failures
-  Promise.all([
-    ...PERF_INDEX_STATEMENTS.map((sql) => prisma.$executeRawUnsafe(sql)),
-    archiveObsoleteDemoTemplates(prisma).then((count) => {
-      if (count > 0) {
-        invalidateCache('templates');
-        logger.info({ archivedCount: count }, 'Archived obsolete non-Tour demo templates');
-      }
-    }),
-  ]).catch((err) => {
+  (async () => {
+    for (const sql of PERF_INDEX_STATEMENTS) {
+      await prisma.$executeRawUnsafe(sql).catch(() => {});
+    }
+    const count = await archiveObsoleteDemoTemplates(prisma);
+    if (count > 0) {
+      invalidateCache('templates');
+      logger.info({ archivedCount: count }, 'Archived obsolete non-Tour demo templates');
+    }
+  })().catch((err) => {
     logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'Non-blocking startup index/archive check skipped');
   });
 
