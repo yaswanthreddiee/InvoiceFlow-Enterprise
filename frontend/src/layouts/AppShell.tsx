@@ -31,8 +31,6 @@ import MenuIcon from '@mui/icons-material/Menu';
 import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined';
 import DesignServicesOutlinedIcon from '@mui/icons-material/DesignServicesOutlined';
-import PeopleOutlineIcon from '@mui/icons-material/PeopleOutline';
-import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
 import PaymentsOutlinedIcon from '@mui/icons-material/PaymentsOutlined';
 import BarChartOutlinedIcon from '@mui/icons-material/BarChartOutlined';
 import BusinessOutlinedIcon from '@mui/icons-material/BusinessOutlined';
@@ -52,7 +50,6 @@ import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { env } from '@/config/env';
 import { useAuth } from '@/contexts/AuthContext';
 import { useAppTheme } from '@/contexts/ThemeContext';
-import { customerService } from '@/services/customerService';
 import { invoiceService } from '@/services/invoiceService';
 import { notificationService } from '@/services/reportService';
 import { templateService } from '@/services/templateService';
@@ -75,8 +72,6 @@ const NAV_ITEMS: NavItem[] = [
   { label: 'Invoices', to: '/invoices', icon: <ReceiptLongOutlinedIcon />, permissions: ['invoices:read_all', 'invoices:read_own'], section: 'CORE' },
   { label: 'Template Gallery', to: '/templates', icon: <DesignServicesOutlinedIcon />, permissions: ['templates:read_published', 'templates:write'], section: 'CORE' },
   { label: 'Credit & Debit Notes', to: '/invoices/notes', icon: <NoteAltOutlinedIcon />, permissions: ['notes:read'], section: 'OPERATIONS' },
-  { label: 'Customers', to: '/customers', icon: <PeopleOutlineIcon />, permissions: ['customers:read'], section: 'OPERATIONS' },
-  { label: 'Products & Services', to: '/products', icon: <Inventory2OutlinedIcon />, permissions: ['products:read'], section: 'OPERATIONS' },
   { label: 'Payments', to: '/payments', icon: <PaymentsOutlinedIcon />, permissions: ['payments:read'], section: 'OPERATIONS' },
   { label: 'Reports & Analytics', to: '/reports', icon: <BarChartOutlinedIcon />, permissions: ['reports:financial'], section: 'OPERATIONS' },
   { label: 'Employees', to: '/admin/employees', icon: <ManageAccountsOutlinedIcon />, permissions: ['employees:read'], section: 'ADMIN' },
@@ -94,7 +89,7 @@ export const AppShell: React.FC = () => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
-  const { user, logout, hasAnyPermission, hasPermission } = useAuth();
+  const { user, logout, hasAnyPermission } = useAuth();
   const { mode, toggleMode } = useAppTheme();
   const location = useLocation();
   const navigate = useNavigate();
@@ -104,6 +99,7 @@ export const AppShell: React.FC = () => {
     queryKey: ['notifications'],
     queryFn: notificationService.listNotifications,
     enabled: Boolean(user),
+    staleTime: 60_000,
   });
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
@@ -129,18 +125,14 @@ export const AppShell: React.FC = () => {
     queryKey: ['quick-search', 'invoices', user?.id],
     queryFn: () => invoiceService.listInvoices(user!),
     enabled: Boolean(user && searchOpen && hasAnyPermission(['invoices:read_all', 'invoices:read_own'])),
-  });
-
-  const { data: quickCustomers = [] } = useQuery({
-    queryKey: ['quick-search', 'customers'],
-    queryFn: customerService.listCustomers,
-    enabled: Boolean(user && searchOpen && hasPermission('customers:read')),
+    staleTime: 60_000,
   });
 
   const { data: quickTemplates = [] } = useQuery({
     queryKey: ['quick-search', 'templates'],
-    queryFn: () => templateService.listTemplates(hasPermission('templates:write')),
+    queryFn: () => templateService.listTemplates(false),
     enabled: Boolean(user && searchOpen && hasAnyPermission(['templates:read_published', 'templates:write'])),
+    staleTime: 120_000,
   });
 
   const searchResults = useMemo(() => {
@@ -154,7 +146,7 @@ export const AppShell: React.FC = () => {
           (i.invoiceNumber || 'draft').toLowerCase().includes(q) ||
           i.customerName.toLowerCase().includes(q)
       )
-      .slice(0, 4)
+      .slice(0, 6)
       .forEach((i) =>
         results.push({
           kind: 'Invoice',
@@ -164,22 +156,15 @@ export const AppShell: React.FC = () => {
         })
       );
 
-    quickCustomers
-      .filter((c) => c.name.toLowerCase().includes(q) || (c.gstin || '').toLowerCase().includes(q))
-      .slice(0, 3)
-      .forEach((c) =>
-        results.push({ kind: 'Customer', label: c.name, sub: c.gstin || c.email, to: '/customers' })
-      );
-
     quickTemplates
-      .filter((t) => t.name.toLowerCase().includes(q))
-      .slice(0, 3)
+      .filter((t) => t.code === 'TOUR_OPERATOR_GST_V1' && t.name.toLowerCase().includes(q))
+      .slice(0, 2)
       .forEach((t) =>
         results.push({ kind: 'Template', label: t.name, sub: t.status, to: '/templates' })
       );
 
     return results;
-  }, [searchQuery, quickInvoices, quickCustomers, quickTemplates]);
+  }, [searchQuery, quickInvoices, quickTemplates]);
 
   const handleMarkRead = async (id: string, linkTo?: string) => {
     await notificationService.markAsRead(id);

@@ -2,8 +2,18 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { closeDb, getPrisma } from './db/prisma.js';
 import { closePdfBrowser } from './modules/pdf/pdf.service.js';
+import { invalidateCache } from './shared/cache.js';
 import { logger } from './shared/logger.js';
-import { seedDatabase } from '../prisma/seed.js';
+import { archiveObsoleteDemoTemplates, seedDatabase } from '../prisma/seed.js';
+
+const PERF_INDEX_STATEMENTS = [
+  `CREATE INDEX IF NOT EXISTS "idx_templates_deleted_status_updated" ON "templates"("deleted_at", "status", "updated_at" DESC)`,
+  `CREATE INDEX IF NOT EXISTS "idx_invoices_created_at_desc" ON "invoices"("created_at" DESC)`,
+  `CREATE INDEX IF NOT EXISTS "idx_invoices_doc_status_date" ON "invoices"("document_status", "invoice_date")`,
+  `CREATE INDEX IF NOT EXISTS "idx_invoices_template_id" ON "invoices"("template_id")`,
+  `CREATE INDEX IF NOT EXISTS "idx_payments_status_date" ON "payments"("status", "payment_date")`,
+  `CREATE INDEX IF NOT EXISTS "idx_notifications_user_created_desc" ON "notifications"("user_id", "created_at" DESC)`,
+];
 
 async function bootstrap() {
   const prisma = await getPrisma();
@@ -16,6 +26,19 @@ async function bootstrap() {
       logger.info('Initialized embedded PostgreSQL database with seed data');
     }
   }
+
+  // Idempotently ensure performance indexes and archive obsolete demo templates without blocking startup failures
+  Promise.all([
+    ...PERF_INDEX_STATEMENTS.map((sql) => prisma.$executeRawUnsafe(sql)),
+    archiveObsoleteDemoTemplates(prisma).then((count) => {
+      if (count > 0) {
+        invalidateCache('templates');
+        logger.info({ archivedCount: count }, 'Archived obsolete non-Tour demo templates');
+      }
+    }),
+  ]).catch((err) => {
+    logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'Non-blocking startup index/archive check skipped');
+  });
 
   const app = createApp();
   const server = app.listen(env.PORT, () => {

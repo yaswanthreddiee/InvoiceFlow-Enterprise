@@ -9,6 +9,7 @@ import { amountToIndianWords } from '../calculations/calculation.service.js';
 import { companyService, TOUR_OPERATOR_SEQUENCE_KEY } from '../company/company.service.js';
 import { fileService } from '../files/file.service.js';
 import { formatAddressParts } from '../invoices/invoice.service.js';
+import { logger } from '../../shared/logger.js';
 
 function escapeHtml(val: unknown): string {
   return String(val ?? '')
@@ -78,19 +79,42 @@ function resolveChromiumPath(): string | undefined {
 }
 
 let sharedBrowser: Browser | null = null;
+let browserLaunchPromise: Promise<Browser> | null = null;
 
 async function getBrowser(): Promise<Browser> {
   if (sharedBrowser && sharedBrowser.isConnected()) return sharedBrowser;
-  const executablePath = resolveChromiumPath();
-  sharedBrowser = await chromium.launch({
-    ...(executablePath ? { executablePath } : {}),
-    headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox'],
-  });
-  return sharedBrowser;
+  if (!browserLaunchPromise) {
+    const executablePath = resolveChromiumPath();
+    browserLaunchPromise = chromium
+      .launch({
+        ...(executablePath ? { executablePath } : {}),
+        headless: true,
+        args: [
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-gpu',
+          '--font-render-hinting=none',
+        ],
+      })
+      .then((browser) => {
+        sharedBrowser = browser;
+        browser.on('disconnected', () => {
+          if (sharedBrowser === browser) sharedBrowser = null;
+        });
+        return browser;
+      })
+      .finally(() => {
+        browserLaunchPromise = null;
+      });
+  }
+  return browserLaunchPromise;
 }
 
 export async function closePdfBrowser(): Promise<void> {
+  if (browserLaunchPromise) {
+    await browserLaunchPromise.catch(() => {});
+  }
   if (sharedBrowser) {
     await sharedBrowser.close();
     sharedBrowser = null;
@@ -100,9 +124,9 @@ export async function closePdfBrowser(): Promise<void> {
 export async function renderHtmlToPdfBuffer(html: string, paperSize = 'A4'): Promise<Buffer> {
   const browser = await getBrowser();
   const context = await browser.newContext();
+  const page = await context.newPage();
   try {
-    const page = await context.newPage();
-    await page.setContent(html, { waitUntil: 'load', timeout: env.PDF_TIMEOUT_MS });
+    await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: env.PDF_TIMEOUT_MS });
     const format = paperSize === 'A5' ? 'A5' : paperSize === 'LETTER' ? 'Letter' : 'A4';
     const pdfUint8 = await page.pdf({
       format,
@@ -115,7 +139,8 @@ export async function renderHtmlToPdfBuffer(html: string, paperSize = 'A4'): Pro
     });
     return Buffer.from(pdfUint8);
   } finally {
-    await context.close();
+    await page.close().catch(() => {});
+    await context.close().catch(() => {});
   }
 }
 
@@ -539,6 +564,7 @@ export const pdfService = {
   },
 
   async generateAndStoreInvoicePdf(invoiceId: string, actorUserId: string) {
+    const totalStart = performance.now();
     const prisma = await getPrisma();
     const inv = await prisma.invoice.findUnique({ where: { id: invoiceId } });
     if (!inv) throw new NotFoundError('Invoice not found');
@@ -548,15 +574,28 @@ export const pdfService = {
       (inv.documentStatus === 'ISSUED' || inv.documentStatus === 'FINALIZED') &&
       (await fileService.fileExists(inv.latestPdfFileId))
     ) {
+      const downloadPath = await fileService.buildSignedDownloadPath(inv.latestPdfFileId, actorUserId);
+      if (process.env.NODE_ENV !== 'test') {
+        logger.info(
+          { invoiceId, cached: true, totalPdfMs: Number((performance.now() - totalStart).toFixed(1)) },
+          'Invoice PDF cache hit'
+        );
+      }
       return {
         fileId: inv.latestPdfFileId,
-        downloadPath: await fileService.buildSignedDownloadPath(inv.latestPdfFileId, actorUserId),
+        downloadPath,
       };
     }
 
+    const compileStart = performance.now();
     const { html, paperSize, safeFileName } = await this.compileInvoiceHtml(invoiceId);
-    const buffer = await renderHtmlToPdfBuffer(html, paperSize);
+    const compileMs = performance.now() - compileStart;
 
+    const renderStart = performance.now();
+    const buffer = await renderHtmlToPdfBuffer(html, paperSize);
+    const renderMs = performance.now() - renderStart;
+
+    const storageStart = performance.now();
     const file = await fileService.savePrivateBuffer({
       entityType: 'INVOICE',
       entityId: invoiceId,
@@ -571,6 +610,22 @@ export const pdfService = {
       where: { id: invoiceId },
       data: { latestPdfFileId: file.id },
     });
+    const storageMs = performance.now() - storageStart;
+
+    if (process.env.NODE_ENV !== 'test') {
+      logger.info(
+        {
+          invoiceId,
+          cached: false,
+          bytes: buffer.length,
+          compileMs: Number(compileMs.toFixed(1)),
+          renderMs: Number(renderMs.toFixed(1)),
+          storageMs: Number(storageMs.toFixed(1)),
+          totalPdfMs: Number((performance.now() - totalStart).toFixed(1)),
+        },
+        'Invoice PDF generated and stored'
+      );
+    }
 
     return {
       fileId: file.id,

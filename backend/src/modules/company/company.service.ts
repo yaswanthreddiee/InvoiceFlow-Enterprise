@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { getPrisma } from '../../db/prisma.js';
+import { getOrSetCache, invalidateCache } from '../../shared/cache.js';
 import { NotFoundError } from '../../shared/errors.js';
 import { auditService } from '../audit/audit.service.js';
 
@@ -33,13 +34,24 @@ export async function ensureTourOperatorSequence(
 
 export const companyService = {
   async getProfile() {
-    const prisma = await getPrisma();
-    const company = await prisma.companySetting.findFirst();
-    if (!company) throw new NotFoundError('Company settings not initialized');
-    const seq = await prisma.invoiceSequence.findFirst({ where: { sequenceKey: 'DEFAULT' } });
-    const tourSeq = await ensureTourOperatorSequence(prisma);
+    return getOrSetCache('company', 'profile', 30_000, async () => {
+      const prisma = await getPrisma();
+      const [company, seq, existingTourSeq] = await Promise.all([
+        prisma.companySetting.findFirst(),
+        prisma.invoiceSequence.findFirst({ where: { sequenceKey: 'DEFAULT' } }),
+        prisma.invoiceSequence.findFirst({ where: { sequenceKey: TOUR_OPERATOR_SEQUENCE_KEY } }),
+      ]);
+      if (!company) throw new NotFoundError('Company settings not initialized');
 
-    return {
+      const tourSeq =
+        existingTourSeq &&
+        existingTourSeq.prefix === TOUR_OPERATOR_FIXED_PREFIX &&
+        existingTourSeq.resetRule === 'NEVER' &&
+        existingTourSeq.isActive
+          ? existingTourSeq
+          : await ensureTourOperatorSequence(prisma);
+
+      return {
       id: company.id,
       companyName: company.companyName,
       registeredName: company.registeredName,
@@ -88,6 +100,7 @@ export const companyService = {
         },
       },
     };
+    });
   },
 
   async updateProfile(input: Record<string, unknown>, actorId: string) {
@@ -204,6 +217,7 @@ export const companyService = {
       summary: 'Updated central company profile and invoice numbering settings',
     });
 
+    invalidateCache('company');
     return this.getProfile();
   },
 };

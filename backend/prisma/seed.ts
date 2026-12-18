@@ -19,6 +19,30 @@ const DEFAULT_PDF_BLOCKS = [
   { id: 'blk_footer', type: 'FOOTER', label: 'Document Footer', visible: true, order: 11, zone: 'FOOTER', alignment: 'center', widthPercent: 100, customText: 'This is a computer-generated invoice.' },
 ];
 
+export async function archiveObsoleteDemoTemplates(prisma: PrismaClient): Promise<number> {
+  const res = await prisma.template.updateMany({
+    where: {
+      deletedAt: null,
+      status: 'PUBLISHED',
+      code: { not: 'TOUR_OPERATOR_GST_V1' },
+      OR: [
+        { code: { in: ['GST_TAX_B2B_V1', 'SVC_CONSULTING_V1', 'VEDAGNA_TOUR_V1', 'VEDAGNA_GST_V1'] } },
+        {
+          name: {
+            in: [
+              'Vedagna Info Solutions Private Limited',
+              'IT & Consulting Service Invoice',
+              'Standard B2B GST Tax Invoice',
+            ],
+          },
+        },
+      ],
+    },
+    data: { status: 'ARCHIVED' },
+  });
+  return res.count;
+}
+
 export async function seedDatabase(prisma: PrismaClient): Promise<void> {
   // 1. Permissions
   const existingPermCodes = new Set(
@@ -264,7 +288,8 @@ export async function seedDatabase(prisma: PrismaClient): Promise<void> {
   const adminId = userMap.get('COMPANY_ADMIN')!;
   const tmId = userMap.get('TEMPLATE_MANAGER')!;
 
-  // 6. Published Dynamic Templates
+  // 6. Dynamic Templates (Only Tour Operator GST Tax Invoice stays PUBLISHED in production/non-test)
+  const nonTourStatus = process.env.NODE_ENV === 'test' ? 'PUBLISHED' : 'ARCHIVED';
   let gstTemplate = await prisma.template.findUnique({ where: { code: 'GST_TAX_B2B_V1' } });
   if (!gstTemplate) {
     gstTemplate = await prisma.template.create({
@@ -273,7 +298,7 @@ export async function seedDatabase(prisma: PrismaClient): Promise<void> {
         name: 'Standard B2B GST Tax Invoice',
         description: 'Indian GST invoice with conditional Buyer GSTIN, shipping address, and repeatable item rows.',
         categoryId: gstCat.id,
-        status: 'PUBLISHED',
+        status: nonTourStatus,
         supportsGst: true,
         defaultCurrency: 'INR',
         paperSize: 'A4',
@@ -355,7 +380,7 @@ export async function seedDatabase(prisma: PrismaClient): Promise<void> {
         name: 'IT & Consulting Service Invoice',
         description: 'Service invoice with project name and conditional timesheet upload.',
         categoryId: svcCat.id,
-        status: 'PUBLISHED',
+        status: nonTourStatus,
         supportsGst: true,
         defaultCurrency: 'INR',
         paperSize: 'A4',
@@ -532,7 +557,12 @@ export async function seedDatabase(prisma: PrismaClient): Promise<void> {
     });
   }
 
-  // 7. Sample Customers & Products
+  // 7. Sample Customers & Products (seed test fixtures in test mode only; keep prod/dev clean)
+  if (process.env.NODE_ENV !== 'test') {
+    await archiveObsoleteDemoTemplates(prisma);
+    return;
+  }
+
   let cust1 = await prisma.customer.findUnique({ where: { customerCode: 'CUST-101' } });
   if (!cust1) {
     cust1 = await prisma.customer.create({

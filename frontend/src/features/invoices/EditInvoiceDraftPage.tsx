@@ -8,7 +8,6 @@ import { PageContainer } from '@/layouts/PageContainer';
 import { companyService } from '@/services/companyService';
 import { customerService } from '@/services/customerService';
 import { invoiceService } from '@/services/invoiceService';
-import { productService } from '@/services/productService';
 import { templateService } from '@/services/templateService';
 import { DynamicFormRenderer, type InitialSettlementInput } from '@/shared/components/DynamicFormRenderer';
 import { LoadingSkeleton } from '@/shared/components/LoadingSkeleton';
@@ -30,14 +29,19 @@ export const EditInvoiceDraftPage: React.FC = () => {
     queryKey: ['template', invoice?.templateId],
     queryFn: () => templateService.getTemplateById(invoice!.templateId),
     enabled: Boolean(invoice?.templateId),
+    staleTime: 5 * 60_000,
   });
 
-  const { data: company } = useQuery({ queryKey: ['company'], queryFn: companyService.getCompanyProfile });
-  const { data: customers = [] } = useQuery({ queryKey: ['customers'], queryFn: customerService.listCustomers });
-  const { data: products = [] } = useQuery({
-    queryKey: ['products', user?.id],
-    queryFn: () => productService.listProducts(user!),
-    enabled: Boolean(user),
+  const { data: company } = useQuery({
+    queryKey: ['company'],
+    queryFn: companyService.getCompanyProfile,
+    staleTime: 5 * 60_000,
+  });
+  const { data: customers = [] } = useQuery({
+    queryKey: ['customers'],
+    queryFn: customerService.listCustomers,
+    enabled: Boolean(user && hasPermission('customers:read')),
+    staleTime: 120_000,
   });
 
   if (isLoading || !invoice || !template || !company) {
@@ -75,7 +79,7 @@ export const EditInvoiceDraftPage: React.FC = () => {
         template={template}
         company={company}
         customers={customers}
-        products={products}
+        products={[]}
         initialInvoice={invoice}
         canRecordPayment={hasPermission('payments:write')}
         canRecordPartialPayment={hasPermission('payments:partial') || user?.roleCode === 'COMPANY_ADMIN'}

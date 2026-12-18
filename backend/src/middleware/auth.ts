@@ -72,9 +72,39 @@ export async function requireAuth(
     const decoded = jwt.verify(token, env.JWT_ACCESS_SECRET) as { sub: string; sid?: string };
     const prisma = await getPrisma();
 
+    // Consolidate user, role permissions, user overrides, and active session into a single DB round-trip
     const user = await prisma.user.findUnique({
       where: { id: decoded.sub },
-      include: { role: true },
+      select: {
+        id: true,
+        employeeId: true,
+        name: true,
+        email: true,
+        status: true,
+        deletedAt: true,
+        roleId: true,
+        role: {
+          select: {
+            code: true,
+            name: true,
+            rolePermissions: {
+              where: { allowed: true },
+              select: { permission: { select: { code: true } } },
+            },
+          },
+        },
+        userPermissions: {
+          select: { allowed: true, permission: { select: { code: true } } },
+        },
+        ...(decoded.sid
+          ? {
+              sessions: {
+                where: { id: decoded.sid },
+                select: { revokedAt: true, expiresAt: true },
+              },
+            }
+          : {}),
+      },
     });
 
     if (!user || user.deletedAt || user.status !== 'ACTIVE') {
@@ -83,14 +113,20 @@ export async function requireAuth(
     }
 
     if (decoded.sid) {
-      const session = await prisma.userSession.findUnique({ where: { id: decoded.sid } });
+      const sessionList = (user as unknown as { sessions?: Array<{ revokedAt: Date | null; expiresAt: Date }> }).sessions ?? [];
+      const session = sessionList[0];
       if (!session || session.revokedAt || session.expiresAt < new Date()) {
         next(new UnauthorizedError('Session has been revoked or expired'));
         return;
       }
     }
 
-    const permissions = await resolveEffectivePermissions(user.id, user.roleId);
+    const effective = new Set<string>(user.role.rolePermissions.map((rp) => rp.permission.code));
+    for (const ov of user.userPermissions) {
+      if (ov.allowed) effective.add(ov.permission.code);
+      else effective.delete(ov.permission.code);
+    }
+
     req.user = {
       id: user.id,
       employeeId: user.employeeId,
@@ -99,7 +135,7 @@ export async function requireAuth(
       roleId: user.roleId,
       roleCode: user.role.code,
       roleName: user.role.name,
-      permissions,
+      permissions: Array.from(effective),
     };
 
     next();

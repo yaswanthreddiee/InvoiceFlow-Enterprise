@@ -215,6 +215,7 @@ model Template {
   invoices  Invoice[]
 
   @@index([status, categoryId])
+  @@index([deletedAt, status, updatedAt])
   @@map("templates")
 }
 
@@ -445,6 +446,9 @@ model Invoice {
 
   @@index([documentStatus, paymentStatus])
   @@index([invoiceDate])
+  @@index([createdAt(sort: Desc)])
+  @@index([documentStatus, invoiceDate])
+  @@index([templateId])
   @@index([customerId])
   @@index([createdById])
   @@map("invoices")
@@ -517,6 +521,7 @@ model Payment {
   recordedBy User    @relation("PaymentRecorder", fields: [recordedById], references: [id])
 
   @@index([invoiceId, paymentDate])
+  @@index([status, paymentDate])
   @@map("payments")
 }
 
@@ -585,6 +590,7 @@ model Notification {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, readAt])
+  @@index([userId, createdAt(sort: Desc)])
   @@map("notifications")
 }
 

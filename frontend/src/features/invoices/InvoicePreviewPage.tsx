@@ -37,7 +37,6 @@ import { useToast } from '@/contexts/ToastContext';
 import { PageContainer } from '@/layouts/PageContainer';
 import { ApiError, downloadBackendFile } from '@/services/apiClient';
 import { companyService } from '@/services/companyService';
-import { customerService } from '@/services/customerService';
 import { invoiceService } from '@/services/invoiceService';
 import { paymentService } from '@/services/paymentService';
 import { templateService } from '@/services/templateService';
@@ -92,10 +91,14 @@ export const InvoicePreviewPage: React.FC = () => {
     queryKey: ['template', invoice?.templateId],
     queryFn: () => templateService.getTemplateById(invoice!.templateId),
     enabled: Boolean(invoice?.templateId),
+    staleTime: 5 * 60_000,
   });
 
-  const { data: company } = useQuery({ queryKey: ['company'], queryFn: companyService.getCompanyProfile });
-  const { data: customers = [] } = useQuery({ queryKey: ['customers'], queryFn: customerService.listCustomers });
+  const { data: company } = useQuery({
+    queryKey: ['company'],
+    queryFn: companyService.getCompanyProfile,
+    staleTime: 5 * 60_000,
+  });
 
   if (isLoading) {
     return (
@@ -112,12 +115,9 @@ export const InvoicePreviewPage: React.FC = () => {
     );
   }
 
-  const linkedCustomer = invoice.customerId
-    ? customers.find((c) => c.id === invoice.customerId) ?? null
-    : null;
-  const customer: Customer | null = linkedCustomer || {
+  const customer: Customer | null = {
     id: invoice.customerId || 'custom-customer',
-    customerCode: 'CUSTOM',
+    customerCode: invoice.customerId ? 'CUSTOMER' : 'CUSTOM',
     customerType: invoice.customerGstin ? 'B2B' : 'B2C',
     name: invoice.customerName,
     email: invoice.customerEmail || '',
@@ -125,8 +125,8 @@ export const InvoicePreviewPage: React.FC = () => {
     gstin: invoice.customerGstin,
     billingAddress: invoice.customCustomer?.billingAddress || invoice.customerAddress || '',
     stateCode: invoice.customerStateCode || invoice.placeOfSupplyCode,
-    stateName: invoice.customCustomer?.stateName || '',
-    pinCode: invoice.customCustomer?.pinCode || '',
+    stateName: invoice.customCustomer?.stateName || invoice.customerStateName || '',
+    pinCode: invoice.customCustomer?.pinCode || invoice.customerPinCode || '',
     isArchived: false,
     totalInvoiced: 0,
     outstandingBalance: invoice.outstandingAmount,

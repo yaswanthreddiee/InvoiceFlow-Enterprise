@@ -19,7 +19,6 @@ import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import AddIcon from '@mui/icons-material/Add';
 import DesignServicesOutlinedIcon from '@mui/icons-material/DesignServicesOutlined';
-import PeopleOutlineIcon from '@mui/icons-material/PeopleOutline';
 import BarChartOutlinedIcon from '@mui/icons-material/BarChartOutlined';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
@@ -148,21 +147,11 @@ export const DashboardPage: React.FC = () => {
               </Button>
             )}
             <Button variant="outlined" startIcon={<DesignServicesOutlinedIcon />} onClick={() => navigate('/templates')}>
-              Browse Templates ({metrics?.publishedTemplatesCount ?? 0})
+              Tour Invoice Template
             </Button>
-            {hasPermission('customers:read') && (
-              <Button variant="outlined" startIcon={<PeopleOutlineIcon />} onClick={() => navigate('/customers')}>
-                Customers
-              </Button>
-            )}
             {hasPermission('reports:financial') && (
               <Button variant="outlined" startIcon={<BarChartOutlinedIcon />} onClick={() => navigate('/reports')}>
                 Generate Reports
-              </Button>
-            )}
-            {hasPermission('templates:write') && (
-              <Button variant="contained" color="secondary" onClick={() => navigate('/templates/builder/new')}>
-                Open Template Builder
               </Button>
             )}
           </Stack>

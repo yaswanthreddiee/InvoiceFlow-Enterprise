@@ -1,3 +1,4 @@
+import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
@@ -8,6 +9,7 @@ import { getPrisma } from './db/prisma.js';
 import { openApiSpec } from './docs/openapi.js';
 import { requestContextMiddleware } from './middleware/auth.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { performanceMiddleware } from './middleware/performance.js';
 import { apiRateLimiter } from './middleware/rateLimit.js';
 import { auditRouter } from './modules/audit/audit.routes.js';
 import { emailService, whatsappService } from './modules/notifications/email.service.js';
@@ -66,9 +68,11 @@ export function createApp() {
       exposedHeaders: ['Content-Disposition'],
     })
   );
+  app.use(compression({ threshold: 1024 }));
   app.use(express.json({ limit: '5mb' }));
   app.use(cookieParser());
   app.use(requestContextMiddleware);
+  app.use(performanceMiddleware);
   app.use('/api', apiRateLimiter);
 
   // Health Endpoints

@@ -6,7 +6,9 @@ import { PGlite } from '@electric-sql/pglite';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPGlite } from 'pglite-prisma-adapter';
 import { env } from '../config/env.js';
+import { clearAllCaches } from '../shared/cache.js';
 import { logger } from '../shared/logger.js';
+import { recordDbQueryTiming } from '../shared/perfContext.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -25,26 +27,54 @@ function isTransientConnectionError(err: unknown): boolean {
   );
 }
 
-function withExternalReconnectRetry(basePrisma: PrismaClient): PrismaClient {
+function withExternalReconnectRetry(basePrisma: PrismaClient, withRetry = true): PrismaClient {
   return basePrisma.$extends({
     query: {
       $allModels: {
-        async $allOperations({ args, query }) {
-          for (let attempt = 1; attempt <= 3; attempt += 1) {
-            try {
-              return await query(args);
-            } catch (err) {
-              if (!isTransientConnectionError(err) || attempt === 3) {
-                throw err;
+        async $allOperations({ model, operation, args, query }) {
+          const startedAt = performance.now();
+          const maxAttempts = withRetry ? 3 : 1;
+          try {
+            for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+              try {
+                return await query(args);
+              } catch (err) {
+                if (!withRetry || !isTransientConnectionError(err) || attempt === maxAttempts) {
+                  throw err;
+                }
+                await new Promise((resolve) => setTimeout(resolve, attempt * 400));
               }
-              await new Promise((resolve) => setTimeout(resolve, attempt * 400));
+            }
+            return query(args);
+          } finally {
+            const elapsedMs = performance.now() - startedAt;
+            recordDbQueryTiming(elapsedMs);
+            if (elapsedMs >= 150 && process.env.NODE_ENV !== 'test') {
+              logger.warn(
+                { model, operation, durationMs: Number(elapsedMs.toFixed(1)) },
+                'Slow database query detected'
+              );
             }
           }
-          return query(args);
         },
       },
     },
   }) as unknown as PrismaClient;
+}
+
+function buildPooledDatabaseUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has('connect_timeout')) {
+      parsed.searchParams.set('connect_timeout', '10');
+    }
+    if (!parsed.searchParams.has('pool_timeout')) {
+      parsed.searchParams.set('pool_timeout', '15');
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
 }
 
 async function resolveNeonPublicDnsFallbackUrl(rawUrl: string): Promise<string | null> {
@@ -84,24 +114,22 @@ export async function createDbClient(options?: {
   if (!useEmbedded) {
     const maxAttempts = 5;
     let lastError: unknown;
-    let overrideUrl: string | null = null;
+    let overrideUrl: string | null = buildPooledDatabaseUrl(env.DATABASE_URL);
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      const prisma = overrideUrl
-        ? new PrismaClient({ datasources: { db: { url: overrideUrl } } })
-        : new PrismaClient();
+      const prisma = new PrismaClient({ datasources: { db: { url: overrideUrl } } });
       try {
         await prisma.$connect();
-        return { prisma: withExternalReconnectRetry(prisma), pglite: null };
+        return { prisma: withExternalReconnectRetry(prisma, true), pglite: null };
       } catch (err) {
         lastError = err;
         await prisma.$disconnect().catch(() => {});
         if (!isTransientConnectionError(err) || attempt === maxAttempts) {
           throw err;
         }
-        if (!overrideUrl) {
+        if (attempt === 1) {
           const fallback = await resolveNeonPublicDnsFallbackUrl(env.DATABASE_URL);
           if (fallback) {
-            overrideUrl = fallback;
+            overrideUrl = buildPooledDatabaseUrl(fallback);
             logger.warn(
               { attempt },
               'System DNS could not reach Neon hostname; retrying via public DNS (8.8.8.8 / 1.1.1.1) with endpoint SNI fallback...'
@@ -172,7 +200,7 @@ export async function createDbClient(options?: {
   await prisma.$connect();
 
   logger.info({ targetDir }, 'Connected to embedded PostgreSQL (PGlite) via Prisma adapter');
-  return { prisma, pglite: pg };
+  return { prisma: withExternalReconnectRetry(prisma, false), pglite: pg };
 }
 
 export async function getPrisma(): Promise<PrismaClient> {
@@ -192,6 +220,7 @@ export async function getPrisma(): Promise<PrismaClient> {
 }
 
 export async function initInMemoryTestDb(): Promise<PrismaClient> {
+  clearAllCaches();
   await closeDb();
   const created = await createDbClient({ inMemory: true });
   prismaInstance = created.prisma;
@@ -200,6 +229,7 @@ export async function initInMemoryTestDb(): Promise<PrismaClient> {
 }
 
 export async function closeDb(): Promise<void> {
+  clearAllCaches();
   if (prismaInstance) {
     await prismaInstance.$disconnect();
     prismaInstance = null;

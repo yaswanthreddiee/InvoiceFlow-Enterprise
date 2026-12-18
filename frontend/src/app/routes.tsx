@@ -5,11 +5,12 @@ import { AppShell } from '@/layouts/AppShell';
 import { ProtectedRoute } from '@/shared/components/PermissionGate';
 
 import { LoginPage } from '@/features/auth/LoginPage';
-import { SignupPage } from '@/features/auth/SignupPage';
-import { ForgotPasswordPage } from '@/features/auth/ForgotPasswordPage';
-import { ResetPasswordPage } from '@/features/auth/ResetPasswordPage';
-import { AccessDeniedPage } from '@/features/auth/AccessDeniedPage';
-import { SessionExpiredPage } from '@/features/auth/SessionExpiredPage';
+
+const SignupPage = lazy(() => import('@/features/auth/SignupPage').then((m) => ({ default: m.SignupPage })));
+const ForgotPasswordPage = lazy(() => import('@/features/auth/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage })));
+const ResetPasswordPage = lazy(() => import('@/features/auth/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage })));
+const AccessDeniedPage = lazy(() => import('@/features/auth/AccessDeniedPage').then((m) => ({ default: m.AccessDeniedPage })));
+const SessionExpiredPage = lazy(() => import('@/features/auth/SessionExpiredPage').then((m) => ({ default: m.SessionExpiredPage })));
 
 const ProfilePage = lazy(() => import('@/features/auth/ProfilePage').then((m) => ({ default: m.ProfilePage })));
 const DashboardPage = lazy(() => import('@/features/dashboard/DashboardPage').then((m) => ({ default: m.DashboardPage })));
@@ -21,8 +22,6 @@ const EditInvoiceDraftPage = lazy(() => import('@/features/invoices/EditInvoiceD
 const InvoicePreviewPage = lazy(() => import('@/features/invoices/InvoicePreviewPage').then((m) => ({ default: m.InvoicePreviewPage })));
 const InvoicesListPage = lazy(() => import('@/features/invoices/InvoicesListPage').then((m) => ({ default: m.InvoicesListPage })));
 const CreditDebitNotesPage = lazy(() => import('@/features/invoices/CreditDebitNotesPage').then((m) => ({ default: m.CreditDebitNotesPage })));
-const CustomersPage = lazy(() => import('@/features/customers/CustomersPage').then((m) => ({ default: m.CustomersPage })));
-const ProductsPage = lazy(() => import('@/features/products/ProductsPage').then((m) => ({ default: m.ProductsPage })));
 const PaymentsPage = lazy(() => import('@/features/payments/PaymentsPage').then((m) => ({ default: m.PaymentsPage })));
 const ReportsPage = lazy(() => import('@/features/reports/ReportsPage').then((m) => ({ default: m.ReportsPage })));
 const CompanySettingsPage = lazy(() => import('@/features/company/CompanySettingsPage').then((m) => ({ default: m.CompanySettingsPage })));
@@ -76,14 +75,6 @@ export const AppRoutes: React.FC = () => (
           </Route>
           <Route element={<ProtectedRoute requiredPermissions={['notes:read']} />}>
             <Route path="/invoices/notes" element={<CreditDebitNotesPage />} />
-          </Route>
-
-          {/* Customers & Products */}
-          <Route element={<ProtectedRoute requiredPermissions={['customers:read']} />}>
-            <Route path="/customers" element={<CustomersPage />} />
-          </Route>
-          <Route element={<ProtectedRoute requiredPermissions={['products:read']} />}>
-            <Route path="/products" element={<ProductsPage />} />
           </Route>
 
           {/* Payments & Reports */}

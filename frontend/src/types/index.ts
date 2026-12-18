@@ -431,6 +431,8 @@ export interface InvoiceRecord {
   customerEmail?: string;
   customerGstin?: string;
   customerStateCode: string;
+  customerStateName?: string;
+  customerPinCode?: string;
   createdById: string;
   createdByName: string;
   documentStatus: InvoiceDocumentStatus;

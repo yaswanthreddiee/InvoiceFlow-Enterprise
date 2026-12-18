@@ -1,7 +1,4 @@
 import React from 'react';
-import { Button, Card, CardActions, CardContent, Chip, Grid2 as Grid, Stack, Typography } from '@mui/material';
-import ArrowBackIcon from '@mui/icons-material/ArrowBack';
-import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
@@ -10,13 +7,13 @@ import { PageContainer } from '@/layouts/PageContainer';
 import { companyService } from '@/services/companyService';
 import { customerService } from '@/services/customerService';
 import { invoiceService } from '@/services/invoiceService';
-import { productService } from '@/services/productService';
 import { templateService } from '@/services/templateService';
 import { DynamicFormRenderer, type InitialSettlementInput } from '@/shared/components/DynamicFormRenderer';
+import { EmptyState } from '@/shared/components/EmptyState';
 import { LoadingSkeleton } from '@/shared/components/LoadingSkeleton';
 
 export const CreateInvoicePage: React.FC = () => {
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const templateId = params.get('templateId');
   const navigate = useNavigate();
   const { user, hasPermission } = useAuth();
@@ -27,24 +24,26 @@ export const CreateInvoicePage: React.FC = () => {
     queryKey: ['templates', 'published-only'],
     queryFn: () => templateService.listTemplates(false),
     enabled: Boolean(user),
+    staleTime: 5 * 60_000,
   });
 
-  const selectedTemplate = publishedTemplates.find((t) => t.id === templateId);
+  // Always default to Tour Operator GST Tax Invoice as the active invoice template
+  const tourTemplate =
+    publishedTemplates.find((t) => t.code === 'TOUR_OPERATOR_GST_V1') ??
+    (templateId ? publishedTemplates.find((t) => t.id === templateId) : undefined) ??
+    publishedTemplates[0];
 
   const { data: company } = useQuery({
     queryKey: ['company'],
     queryFn: companyService.getCompanyProfile,
     enabled: Boolean(user),
+    staleTime: 5 * 60_000,
   });
   const { data: customers = [] } = useQuery({
     queryKey: ['customers'],
     queryFn: customerService.listCustomers,
-    enabled: Boolean(user),
-  });
-  const { data: products = [] } = useQuery({
-    queryKey: ['products', user?.id],
-    queryFn: () => productService.listProducts(user!),
-    enabled: Boolean(user),
+    enabled: Boolean(user && hasPermission('customers:read')),
+    staleTime: 120_000,
   });
 
   if (loadingTemplates || !company) {
@@ -55,59 +54,28 @@ export const CreateInvoicePage: React.FC = () => {
     );
   }
 
-  if (!selectedTemplate) {
+  if (!tourTemplate) {
     return (
-      <PageContainer
-        title="Select an Invoice Template"
-        subtitle="Each published template dynamically generates its own input sections, conditional fields, and GST rules."
-        breadcrumbs={[{ label: 'Invoices', to: '/invoices' }, { label: 'Select Template' }]}
-      >
-        <Grid container spacing={2.5}>
-          {publishedTemplates.map((tmpl) => (
-            <Grid key={tmpl.id} size={{ xs: 12, md: 6, lg: 4 }}>
-              <Card sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-                <CardContent sx={{ flex: 1 }}>
-                  <Stack direction="row" spacing={1} mb={1}>
-                    <Chip size="small" label={tmpl.paperSize} />
-                    <Chip size="small" label={tmpl.supportsGst ? 'GST' : 'Non-GST'} color={tmpl.supportsGst ? 'primary' : 'default'} variant="outlined" />
-                  </Stack>
-                  <Typography variant="h6" gutterBottom>{tmpl.name}</Typography>
-                  <Typography variant="body2" color="text.secondary">{tmpl.description}</Typography>
-                </CardContent>
-                <CardActions sx={{ px: 2, pb: 2 }}>
-                  <Button
-                    variant="contained"
-                    fullWidth
-                    startIcon={<PlayArrowIcon />}
-                    onClick={() => setParams({ templateId: tmpl.id })}
-                  >
-                    Generate Using This Template
-                  </Button>
-                </CardActions>
-              </Card>
-            </Grid>
-          ))}
-        </Grid>
+      <PageContainer title="Create Invoice">
+        <EmptyState
+          title="No active Tour Operator invoice template found"
+          description="Ensure the Tour Operator GST Tax Invoice template is published before creating invoices."
+        />
       </PageContainer>
     );
   }
 
   return (
     <PageContainer
-      title={`New Invoice — ${selectedTemplate.name}`}
-      subtitle={`Schema v${selectedTemplate.versionNumber} • Fields, conditional rules, and GST calculations are driven by template configuration.`}
+      title={`New Invoice — ${tourTemplate.name}`}
+      subtitle={`Schema v${tourTemplate.versionNumber} • Fields, conditional rules, and GST-inclusive calculations are driven by template configuration.`}
       breadcrumbs={[{ label: 'Invoices', to: '/invoices' }, { label: 'Create Invoice' }]}
-      actions={
-        <Button startIcon={<ArrowBackIcon />} onClick={() => setParams({})}>
-          Switch Template
-        </Button>
-      }
     >
       <DynamicFormRenderer
-        template={selectedTemplate}
+        template={tourTemplate}
         company={company}
         customers={customers}
-        products={products}
+        products={[]}
         canRecordPayment={hasPermission('payments:write')}
         canRecordPartialPayment={hasPermission('payments:partial') || user?.roleCode === 'COMPANY_ADMIN'}
         canMarkPaid={hasPermission('payments:mark_paid') || user?.roleCode === 'COMPANY_ADMIN'}

@@ -6,7 +6,11 @@ export const reportRouter = Router();
 
 reportRouter.get('/dashboard/metrics', requireAuth, async (req: AuthedRequest, res, next) => {
   try {
-    const data = await reportService.getDashboardMetrics(req.user!);
+    const data = await reportService.getDashboardMetrics(req.user!, {
+      preset: req.query.preset as string | undefined,
+      from: req.query.from as string | undefined,
+      to: req.query.to as string | undefined,
+    });
     res.json({ success: true, data, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);

@@ -35,7 +35,6 @@ import { PageContainer } from '@/layouts/PageContainer';
 import { ApiError } from '@/services/apiClient';
 import { companyService } from '@/services/companyService';
 import { customerService } from '@/services/customerService';
-import { productService } from '@/services/productService';
 import { templateService } from '@/services/templateService';
 import { DynamicFormRenderer } from '@/shared/components/DynamicFormRenderer';
 import { InvoiceDocumentPreview } from '@/shared/components/InvoiceDocumentPreview';
@@ -217,16 +216,16 @@ export const TemplateBuilderPage: React.FC = () => {
     enabled: !isNew,
   });
 
-  const { data: company } = useQuery({ queryKey: ['company'], queryFn: companyService.getCompanyProfile });
+  const { data: company } = useQuery({
+    queryKey: ['company'],
+    queryFn: companyService.getCompanyProfile,
+    staleTime: 5 * 60_000,
+  });
   const { data: customers = [] } = useQuery({
     queryKey: ['customers'],
     queryFn: customerService.listCustomers,
-    enabled: hasPermission('customers:read'),
-  });
-  const { data: products = [] } = useQuery({
-    queryKey: ['products', user?.id],
-    queryFn: () => productService.listProducts(user!),
-    enabled: Boolean(user) && hasPermission('products:read'),
+    enabled: Boolean(user && hasPermission('customers:read') && previewTab === 'FORM'),
+    staleTime: 120_000,
   });
 
   useEffect(() => {
@@ -1444,7 +1443,7 @@ export const TemplateBuilderPage: React.FC = () => {
                   template={draft}
                   company={company}
                   customers={customers}
-                  products={products}
+                  products={[]}
                   previewOnly
                   onSaveDraft={async () => {
                     throw new Error('Preview only');

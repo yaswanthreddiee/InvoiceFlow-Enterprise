@@ -72,11 +72,15 @@ invoiceRouter.get(
   requireAnyPermission(['invoices:read_all', 'invoices:read_own']),
   async (req: AuthedRequest, res, next) => {
     try {
+      const limit = req.query.limit ? Number(req.query.limit) : undefined;
+      const offset = req.query.offset ? Number(req.query.offset) : undefined;
       const data = await invoiceService.list(req.user!, {
         status: req.query.status as string | undefined,
         paymentStatus: req.query.paymentStatus as string | undefined,
         customerId: req.query.customerId as string | undefined,
         search: req.query.search as string | undefined,
+        limit: Number.isFinite(limit) ? limit : undefined,
+        offset: Number.isFinite(offset) ? offset : undefined,
       });
       res.json({ success: true, data, meta: { requestId: req.requestId } });
     } catch (err) {

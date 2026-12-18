@@ -98,13 +98,14 @@ export async function downloadBackendFile(
 export const httpClient = axios.create({
   baseURL: env.apiBaseUrl,
   withCredentials: true,
-  timeout: 20000,
+  timeout: 30000,
   headers: {
     'Content-Type': 'application/json',
   },
 });
 
 httpClient.interceptors.request.use((config) => {
+  (config as InternalAxiosRequestConfig & { _perfStart?: number })._perfStart = performance.now();
   if (accessTokenMemory) {
     config.headers.Authorization = `Bearer ${accessTokenMemory}`;
   }
@@ -112,7 +113,16 @@ httpClient.interceptors.request.use((config) => {
 });
 
 httpClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    const start = (response.config as InternalAxiosRequestConfig & { _perfStart?: number })._perfStart;
+    if (start !== undefined) {
+      const elapsed = performance.now() - start;
+      if (elapsed >= 800 && typeof console !== 'undefined') {
+        console.warn(`[Perf] Slow API ${response.config.method?.toUpperCase()} ${response.config.url}: ${elapsed.toFixed(0)}ms`);
+      }
+    }
+    return response;
+  },
   async (
     error: AxiosError<{
       error?: { code?: string; message?: string; details?: Array<{ field: string; message: string }> };

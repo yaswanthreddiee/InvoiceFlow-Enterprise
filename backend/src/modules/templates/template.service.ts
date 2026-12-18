@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { getPrisma } from '../../db/prisma.js';
+import { getOrSetCache, invalidateCache } from '../../shared/cache.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../shared/errors.js';
 import { auditService } from '../audit/audit.service.js';
 import { validateSafeFormula } from '../calculations/calculation.service.js';
@@ -201,31 +202,96 @@ const TEMPLATE_FULL_INCLUDE = {
 
 export const templateService = {
   async listCategories() {
-    const prisma = await getPrisma();
-    return prisma.templateCategory.findMany({ orderBy: { name: 'asc' } });
+    return getOrSetCache('templates', 'categories', 120_000, async () => {
+      const prisma = await getPrisma();
+      return prisma.templateCategory.findMany({ orderBy: { name: 'asc' } });
+    });
   },
 
   async list(includeDrafts: boolean) {
-    const prisma = await getPrisma();
-    const rows = await prisma.template.findMany({
-      where: {
-        deletedAt: null,
-        ...(includeDrafts ? {} : { status: 'PUBLISHED' }),
-      },
-      include: TEMPLATE_FULL_INCLUDE,
-      orderBy: { updatedAt: 'desc' },
+    return getOrSetCache('templates', `list:${includeDrafts ? 'all' : 'pub'}`, 30_000, async () => {
+      const prisma = await getPrisma();
+      const rows = await prisma.template.findMany({
+        where: {
+          deletedAt: null,
+          ...(includeDrafts ? {} : { status: 'PUBLISHED' }),
+        },
+        include: {
+          category: true,
+          createdBy: { select: { name: true } },
+          versions: {
+            orderBy: { versionNumber: 'desc' },
+            select: {
+              id: true,
+              versionNumber: true,
+              status: true,
+              createdAt: true,
+              publishedAt: true,
+              changeNote: true,
+              createdBy: { select: { name: true } },
+              publishedBy: { select: { name: true } },
+            },
+          },
+        },
+        orderBy: { updatedAt: 'desc' },
+      });
+
+      const activeVersionIds = rows
+        .map((r) => r.activeVersionId || r.versions[0]?.id)
+        .filter((id): id is string => Boolean(id));
+
+      const activeVersions =
+        activeVersionIds.length > 0
+          ? await prisma.templateVersion.findMany({
+              where: { id: { in: activeVersionIds } },
+              include: {
+                createdBy: true,
+                publishedBy: true,
+                sections: true,
+                fields: true,
+                calculations: true,
+                mappings: true,
+              },
+            })
+          : [];
+      const activeVerMap = new Map(activeVersions.map((v) => [v.id, v]));
+
+      return rows.map((tmpl) => {
+        const targetId = tmpl.activeVersionId || tmpl.versions[0]?.id;
+        const activeVer = targetId ? activeVerMap.get(targetId) : undefined;
+        const mergedVersions = tmpl.versions.map((v) => {
+          if (activeVer && v.id === activeVer.id) return activeVer;
+          return {
+            ...v,
+            templateId: tmpl.id,
+            layoutConfig: [],
+            themeConfig: {},
+            createdById: '',
+            publishedById: null,
+            sections: [],
+            fields: [],
+            calculations: [],
+            mappings: [],
+          };
+        });
+        return serializeTemplate({
+          ...tmpl,
+          versions: mergedVersions,
+        } as unknown as Parameters<typeof serializeTemplate>[0]);
+      });
     });
-    return rows.map(serializeTemplate);
   },
 
   async getById(id: string) {
-    const prisma = await getPrisma();
-    const row = await prisma.template.findFirst({
-      where: { id, deletedAt: null },
-      include: TEMPLATE_FULL_INCLUDE,
+    return getOrSetCache('templates', `byId:${id}`, 30_000, async () => {
+      const prisma = await getPrisma();
+      const row = await prisma.template.findFirst({
+        where: { id, deletedAt: null },
+        include: TEMPLATE_FULL_INCLUDE,
+      });
+      if (!row) throw new NotFoundError('Template not found');
+      return serializeTemplate(row);
     });
-    if (!row) throw new NotFoundError('Template not found');
-    return serializeTemplate(row);
   },
 
   async create(input: TemplateUpsertInput, actorId: string) {
@@ -375,6 +441,7 @@ export const templateService = {
       return tmpl.id;
     });
 
+    invalidateCache('templates');
     return this.getById(createdId);
   },
 
@@ -537,6 +604,7 @@ export const templateService = {
       );
     });
 
+    invalidateCache('templates');
     return this.getById(id);
   },
 
@@ -604,6 +672,7 @@ export const templateService = {
       linkTo: '/templates',
     });
 
+    invalidateCache('templates');
     return this.getById(id);
   },
 
@@ -649,6 +718,7 @@ export const templateService = {
       entityId: id,
       summary: `Archived template ${tmpl.name}`,
     });
+    invalidateCache('templates');
     return this.getById(id);
   },
 
@@ -772,6 +842,7 @@ export const templateService = {
       );
     });
 
+    invalidateCache('templates');
     return this.getById(templateId);
   },
 };

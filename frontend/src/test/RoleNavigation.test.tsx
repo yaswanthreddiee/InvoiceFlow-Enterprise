@@ -42,11 +42,26 @@ describe('Role-Based Navigation & Route Guards', () => {
       { timeout: 8000 }
     );
 
-    // Employee sees Create Invoice & Template Gallery, but not Roles & Permissions or Audit Logs
+    // Employee sees Create Invoice & Template Gallery, but not Customers, Products & Services, Roles & Permissions or Audit Logs
     expect(screen.getAllByText('Create Invoice').length).toBeGreaterThan(0);
     expect(screen.getByText('Template Gallery')).toBeInTheDocument();
+    expect(screen.queryByText('Customers')).not.toBeInTheDocument();
+    expect(screen.queryByText('Products & Services')).not.toBeInTheDocument();
     expect(screen.queryByText('Roles & Permissions')).not.toBeInTheDocument();
     expect(screen.queryByText('Audit Logs')).not.toBeInTheDocument();
+  });
+
+  it('displays ONLY Tour Operator GST Tax Invoice in the active Template Gallery', async () => {
+    resetMockDb();
+    localStorage.setItem('invoiceflow_session_user_id', 'user-emp');
+    renderAppAt('/templates');
+
+    await waitFor(() => {
+      expect(screen.getByText('Tour Operator GST Tax Invoice')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Standard B2B GST Tax Invoice')).not.toBeInTheDocument();
+    expect(screen.queryByText('IT & Consulting Service Invoice')).not.toBeInTheDocument();
+    expect(screen.queryByText('Proforma Estimate & Quotation')).not.toBeInTheDocument();
   });
 
   it('redirects unauthorized direct route navigation to /access-denied', async () => {

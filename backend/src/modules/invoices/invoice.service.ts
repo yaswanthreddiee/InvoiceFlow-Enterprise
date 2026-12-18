@@ -170,6 +170,8 @@ function serializeInvoice(
     customerEmail: resolved.email,
     customerGstin: resolved.gstin,
     customerStateCode: resolved.stateCode,
+    customerStateName: resolved.stateName,
+    customerPinCode: resolved.pinCode,
     createdById: inv.createdById,
     createdByName: inv.createdBy.name,
     documentStatus: inv.documentStatus,
@@ -260,10 +262,44 @@ const INVOICE_INCLUDE = {
   payments: { orderBy: { paymentDate: 'desc' } },
 } as const;
 
+const INVOICE_LIST_INCLUDE = {
+  template: { select: { id: true, name: true, code: true } },
+  templateVersion: { select: { versionNumber: true } },
+  customer: {
+    select: {
+      id: true,
+      customerCode: true,
+      name: true,
+      email: true,
+      mobileNumber: true,
+      gstin: true,
+      pan: true,
+      billingAddress: true,
+      shippingAddress: true,
+      stateCode: true,
+      stateName: true,
+      pinCode: true,
+    },
+  },
+  createdBy: { select: { id: true, name: true } },
+  items: true,
+  snapshot: {
+    select: {
+      customerSnapshot: true,
+      calculationBreakdown: true,
+      amountInWords: true,
+    },
+  },
+  payments: {
+    select: { id: true, status: true, paymentMethod: true, paymentDate: true },
+    orderBy: { paymentDate: 'desc' },
+  },
+} as const;
+
 export const invoiceService = {
   async list(
     user: AuthUserContext,
-    filters: { status?: string; paymentStatus?: string; customerId?: string; search?: string }
+    filters: { status?: string; paymentStatus?: string; customerId?: string; search?: string; limit?: number; offset?: number }
   ) {
     const prisma = await getPrisma();
     const canReadAll = user.permissions.includes('invoices:read_all');
@@ -277,11 +313,13 @@ export const invoiceService = {
 
     const rows = await prisma.invoice.findMany({
       where,
-      include: INVOICE_INCLUDE,
+      include: INVOICE_LIST_INCLUDE,
       orderBy: { createdAt: 'desc' },
+      ...(typeof filters.limit === 'number' && filters.limit > 0 ? { take: Math.min(filters.limit, 500) } : {}),
+      ...(typeof filters.offset === 'number' && filters.offset >= 0 ? { skip: filters.offset } : {}),
     });
 
-    const serialized = rows.map((r) => serializeInvoice(r));
+    const serialized = rows.map((r) => serializeInvoice(r as unknown as Parameters<typeof serializeInvoice>[0]));
     if (!filters.search) return serialized;
     const q = filters.search.toLowerCase();
     return serialized.filter(
