@@ -61,6 +61,7 @@ export type PermissionCode =
   | 'invoices:read_all'
   | 'invoices:read_own'
   | 'invoices:pdf'
+  | 'invoices:delete_draft'
   | 'invoices:cancel'
   | 'notes:read'
   | 'notes:write'

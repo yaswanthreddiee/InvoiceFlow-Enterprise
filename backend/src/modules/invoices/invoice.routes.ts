@@ -234,6 +234,59 @@ invoiceRouter.post(
   }
 );
 
+const bulkIdsSchema = z.object({
+  ids: z.array(z.string().uuid()).min(1, 'Select at least one invoice').max(100, 'Maximum 100 invoices per bulk operation'),
+});
+
+const bulkCancelSchema = z.object({
+  ids: z.array(z.string().uuid()).min(1, 'Select at least one invoice').max(100, 'Maximum 100 invoices per bulk operation'),
+  reason: z.string().trim().min(3, 'Void / cancellation reason must be at least 3 characters'),
+});
+
+invoiceRouter.post(
+  '/bulk-delete',
+  requireAuth,
+  requirePermission('invoices:delete_draft'),
+  validateBody(bulkIdsSchema),
+  async (req: AuthedRequest, res, next) => {
+    try {
+      const data = await invoiceService.bulkDeleteDrafts(req.body.ids, req.user!);
+      res.json({ success: true, data, meta: { requestId: req.requestId } });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+invoiceRouter.post(
+  '/bulk-cancel',
+  requireAuth,
+  requirePermission('invoices:cancel'),
+  validateBody(bulkCancelSchema),
+  async (req: AuthedRequest, res, next) => {
+    try {
+      const data = await invoiceService.bulkCancel(req.body.ids, req.body.reason, req.user!);
+      res.json({ success: true, data, meta: { requestId: req.requestId } });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+invoiceRouter.delete(
+  '/:id',
+  requireAuth,
+  requirePermission('invoices:delete_draft'),
+  async (req: AuthedRequest, res, next) => {
+    try {
+      const data = await invoiceService.bulkDeleteDrafts([String(req.params.id)], req.user!);
+      res.json({ success: true, data, meta: { requestId: req.requestId } });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 invoiceRouter.post(
   '/:id/finalize',
   requireAuth,

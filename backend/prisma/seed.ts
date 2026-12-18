@@ -53,6 +53,7 @@ export async function seedDatabase(prisma: PrismaClient): Promise<void> {
       (p) => p.code,
     ),
   );
+  const newlyIntroducedDeleteDraft = !existingPermCodes.has('invoices:delete_draft');
 
   for (const p of PERMISSION_CATALOG) {
     await prisma.permission.upsert({
@@ -128,6 +129,15 @@ export async function seedDatabase(prisma: PrismaClient): Promise<void> {
         .map((permissionId) => ({ roleId: role.id, permissionId, allowed: true }));
       if (paymentGrants.length > 0) {
         await prisma.rolePermission.createMany({ data: paymentGrants, skipDuplicates: true });
+      }
+    }
+    if (existingCount > 0 && newlyIntroducedDeleteDraft && r.code === 'COMPANY_ADMIN') {
+      const delPermId = permByCode.get('invoices:delete_draft');
+      if (delPermId) {
+        await prisma.rolePermission.createMany({
+          data: [{ roleId: role.id, permissionId: delPermId, allowed: true }],
+          skipDuplicates: true,
+        });
       }
     }
   }

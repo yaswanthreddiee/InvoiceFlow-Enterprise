@@ -46,6 +46,25 @@ async function bootstrap() {
       logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'Non-blocking startup template archive skipped');
     });
 
+  // Ensure new granular permission exists and is granted to COMPANY_ADMIN on existing databases
+  Promise.all([
+    prisma.permission.upsert({
+      where: { code: 'invoices:delete_draft' },
+      update: { module: 'Invoices', action: 'Delete Draft Invoices', description: 'Permanently delete unfinalized draft invoices' },
+      create: { code: 'invoices:delete_draft', module: 'Invoices', action: 'Delete Draft Invoices', description: 'Permanently delete unfinalized draft invoices' },
+    }),
+    prisma.role.findUnique({ where: { code: 'COMPANY_ADMIN' }, select: { id: true } }),
+  ])
+    .then(async ([perm, adminRole]) => {
+      if (perm && adminRole) {
+        await prisma.rolePermission.createMany({
+          data: [{ roleId: adminRole.id, permissionId: perm.id, allowed: true }],
+          skipDuplicates: true,
+        });
+      }
+    })
+    .catch(() => {});
+
   const app = createApp();
   const server = app.listen(env.PORT, () => {
     logger.info(`Backend API listening on http://localhost:${env.PORT} (Swagger: /api/docs)`);

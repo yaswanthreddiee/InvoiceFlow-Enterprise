@@ -10,6 +10,7 @@ import type {
 } from '@/types';
 import { formatCompanyAddressLine } from '@/shared/components/InvoiceHeader';
 import { validateDynamicFormValues } from '@/utils/dynamicZodSchema';
+import { validateTourOperatorBookingDates } from '@/utils/dateOnly';
 import { calculateInvoicePreview, type LineItemInput } from '@/utils/safeFormulaEvaluator';
 import { ApiError, httpClient } from './apiClient';
 import { appendMockAudit, getMockDb, saveMockDb } from './mockDb';
@@ -75,6 +76,14 @@ export const invoiceService = {
     const db = getMockDb();
     const tmpl = db.templates.find((t) => t.id === payload.templateId);
     if (!tmpl) throw new ApiError('Template not found', 404);
+    if (tmpl.code === 'TOUR_OPERATOR_GST_V1') {
+      const dateErrs = validateTourOperatorBookingDates({
+        invoiceDate: payload.invoiceDate,
+        dynamicValues: payload.dynamicFieldValues || {},
+      });
+      const firstDateErr = Object.values(dateErrs)[0];
+      if (firstDateErr) throw new ApiError(firstDateErr, 422, 'VALIDATION_ERROR');
+    }
     let customer = payload.customerId ? db.customers.find((c) => c.id === payload.customerId) : undefined;
     if (payload.customerId && !customer) throw new ApiError('Please select a valid customer', 422);
     if (!customer && !payload.customCustomer?.name?.trim()) {
@@ -357,7 +366,14 @@ export const invoiceService = {
     const tmpl = db.templates.find((t) => t.id === inv.templateId);
     if (tmpl) {
       const errs = validateDynamicFormValues(tmpl.fields, inv.dynamicFieldValues, 'FINAL');
-      const firstErr = Object.values(errs)[0];
+      const tourDateErrs =
+        tmpl.code === 'TOUR_OPERATOR_GST_V1'
+          ? validateTourOperatorBookingDates({
+              invoiceDate: inv.invoiceDate,
+              dynamicValues: inv.dynamicFieldValues || {},
+            })
+          : {};
+      const firstErr = Object.values({ ...errs, ...tourDateErrs })[0];
       if (firstErr) {
         throw new ApiError(firstErr, 422, 'VALIDATION_ERROR');
       }
@@ -489,6 +505,159 @@ export const invoiceService = {
     appendMockAudit(db, actor, 'INVOICE_CANCELLED', 'INVOICE', inv.id, `Cancelled ${inv.invoiceNumber || inv.id}: ${reason}`);
     saveMockDb(db);
     return inv;
+  },
+
+  async bulkDeleteDrafts(
+    ids: string[],
+    actor: UserProfile
+  ): Promise<{
+    deletedIds: string[];
+    deletedCount: number;
+    skipped: Array<{ id: string; invoiceNumber: string | null; documentStatus: string; reason: string }>;
+  }> {
+    if (!env.useMockApi) {
+      const res = await httpClient.post<{
+        data: {
+          deletedIds: string[];
+          deletedCount: number;
+          skipped: Array<{ id: string; invoiceNumber: string | null; documentStatus: string; reason: string }>;
+        };
+      }>('/invoices/bulk-delete', { ids });
+      return res.data.data;
+    }
+
+    if (!actor.permissions.includes('invoices:delete_draft')) {
+      throw new ApiError('Missing required permission: invoices:delete_draft', 403, 'FORBIDDEN');
+    }
+    const db = getMockDb();
+    const canReadAll = actor.permissions.includes('invoices:read_all');
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+    const deletedIds: string[] = [];
+    const skipped: Array<{ id: string; invoiceNumber: string | null; documentStatus: string; reason: string }> = [];
+
+    for (const id of uniqueIds) {
+      const inv = db.invoices.find((i) => i.id === id);
+      if (!inv) {
+        skipped.push({ id, invoiceNumber: null, documentStatus: 'UNKNOWN', reason: 'Invoice not found' });
+        continue;
+      }
+      if (!canReadAll && inv.createdById !== actor.id) {
+        skipped.push({ id, invoiceNumber: inv.invoiceNumber, documentStatus: inv.documentStatus, reason: 'Forbidden' });
+        continue;
+      }
+      if (inv.documentStatus !== 'DRAFT' || inv.invoiceNumber) {
+        skipped.push({
+          id,
+          invoiceNumber: inv.invoiceNumber,
+          documentStatus: inv.documentStatus,
+          reason: 'Only draft invoices can be permanently deleted; issued invoices require Void / Cancel',
+        });
+        continue;
+      }
+      if (db.payments.some((p) => p.invoiceId === id)) {
+        skipped.push({
+          id,
+          invoiceNumber: inv.invoiceNumber,
+          documentStatus: inv.documentStatus,
+          reason: 'Draft has linked payment records',
+        });
+        continue;
+      }
+      deletedIds.push(id);
+    }
+
+    if (deletedIds.length === 0) {
+      throw new ApiError(skipped[0]?.reason || 'No eligible draft invoices to delete', 409, 'NO_ELIGIBLE_DRAFTS');
+    }
+
+    const delSet = new Set(deletedIds);
+    db.invoices = db.invoices.filter((i) => !delSet.has(i.id));
+    appendMockAudit(
+      db,
+      actor,
+      deletedIds.length === 1 ? 'DRAFT_INVOICE_DELETED' : 'BULK_DRAFT_INVOICES_DELETED',
+      'INVOICE',
+      deletedIds[0],
+      `Permanently deleted ${deletedIds.length} draft invoice(s)`
+    );
+    saveMockDb(db);
+    return { deletedIds, deletedCount: deletedIds.length, skipped };
+  },
+
+  async bulkCancelInvoices(
+    ids: string[],
+    reason: string,
+    actor: UserProfile
+  ): Promise<{
+    cancelledIds: string[];
+    cancelledCount: number;
+    skipped: Array<{ id: string; invoiceNumber: string | null; documentStatus: string; reason: string }>;
+  }> {
+    if (!env.useMockApi) {
+      const res = await httpClient.post<{
+        data: {
+          cancelledIds: string[];
+          cancelledCount: number;
+          skipped: Array<{ id: string; invoiceNumber: string | null; documentStatus: string; reason: string }>;
+        };
+      }>('/invoices/bulk-cancel', { ids, reason });
+      return res.data.data;
+    }
+
+    if (!actor.permissions.includes('invoices:cancel')) {
+      throw new ApiError('Missing required permission: invoices:cancel', 403, 'FORBIDDEN');
+    }
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
+      throw new ApiError('Void / cancellation reason must be at least 3 characters', 422);
+    }
+
+    const db = getMockDb();
+    const canReadAll = actor.permissions.includes('invoices:read_all');
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+    const cancelledIds: string[] = [];
+    const skipped: Array<{ id: string; invoiceNumber: string | null; documentStatus: string; reason: string }> = [];
+    const now = new Date().toISOString();
+
+    for (const id of uniqueIds) {
+      const inv = db.invoices.find((i) => i.id === id);
+      if (!inv) {
+        skipped.push({ id, invoiceNumber: null, documentStatus: 'UNKNOWN', reason: 'Invoice not found' });
+        continue;
+      }
+      if (!canReadAll && inv.createdById !== actor.id) {
+        skipped.push({ id, invoiceNumber: inv.invoiceNumber, documentStatus: inv.documentStatus, reason: 'Forbidden' });
+        continue;
+      }
+      if (inv.documentStatus === 'DRAFT' || inv.documentStatus === 'CANCELLED') {
+        skipped.push({
+          id,
+          invoiceNumber: inv.invoiceNumber,
+          documentStatus: inv.documentStatus,
+          reason: inv.documentStatus === 'DRAFT' ? 'Draft invoices must be deleted instead of voided' : 'Already cancelled',
+        });
+        continue;
+      }
+      inv.documentStatus = 'CANCELLED';
+      inv.cancelReason = cleanReason;
+      inv.updatedAt = now;
+      inv.activities.push({
+        id: `act-${Date.now()}`,
+        action: 'INVOICE_CANCELLED',
+        actorName: actor.name,
+        timestamp: now,
+        details: `Voided / cancelled: ${cleanReason}`,
+      });
+      cancelledIds.push(id);
+    }
+
+    if (cancelledIds.length === 0) {
+      throw new ApiError(skipped[0]?.reason || 'No eligible issued invoices to void', 409);
+    }
+
+    appendMockAudit(db, actor, 'INVOICE_CANCELLED', 'INVOICE', cancelledIds[0], `Voided ${cancelledIds.length} invoice(s): ${cleanReason}`);
+    saveMockDb(db);
+    return { cancelledIds, cancelledCount: cancelledIds.length, skipped };
   },
 
   async duplicateInvoice(id: string, actor: UserProfile): Promise<InvoiceRecord> {

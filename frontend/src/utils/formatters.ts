@@ -12,7 +12,20 @@ export function formatCurrency(amount: number | string, currencyCode = 'INR'): s
 
 export function formatDate(dateStr?: string | null): string {
   if (!dateStr) return '—';
-  const d = new Date(dateStr);
+  const trimmed = dateStr.trim();
+  const isoDateMatch = /^(\d{4}-\d{2}-\d{2})(?:T.*)?$/.exec(trimmed);
+  if (isoDateMatch) {
+    const d = new Date(`${isoDateMatch[1]}T00:00:00Z`);
+    if (!Number.isNaN(d.getTime())) {
+      return new Intl.DateTimeFormat('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        timeZone: 'UTC',
+      }).format(d);
+    }
+  }
+  const d = new Date(trimmed);
   if (Number.isNaN(d.getTime())) return dateStr;
   return new Intl.DateTimeFormat('en-IN', {
     day: '2-digit',

@@ -17,8 +17,10 @@ import {
 } from '../company/company.service.js';
 import { INDIAN_STATES } from '../../constants/indianStates.js';
 import { dynamicFormService } from '../dynamic-forms/dynamicForm.service.js';
+import { fileService } from '../files/file.service.js';
 import { notificationService } from '../notifications/notification.service.js';
 import { generateUniquePaymentNumber } from '../payments/payment.service.js';
+import { normalizeDateOnly, validateTourOperatorBookingDates } from '../../shared/dateOnly.js';
 
 export interface CustomCustomerPayload {
   name: string;
@@ -361,12 +363,33 @@ export const invoiceService = {
 
   async saveDraft(input: SaveInvoiceInput, user: AuthUserContext) {
     const prisma = await getPrisma();
+    const normalizedInvoiceDate = normalizeDateOnly(input.invoiceDate);
+    if (!normalizedInvoiceDate) {
+      throw new ValidationError('Invoice Date must be a valid calendar date.');
+    }
+    const normalizedDueDate = input.dueDate ? normalizeDateOnly(input.dueDate) : null;
+    if (input.dueDate && !normalizedDueDate) {
+      throw new ValidationError('Due Date must be a valid calendar date.');
+    }
+
     const tmpl = await prisma.template.findFirst({
       where: { id: input.templateId, deletedAt: null },
     });
     if (!tmpl) throw new NotFoundError('Template not found');
     const versionId = tmpl.activeVersionId;
     if (!versionId) throw new ValidationError('Template has no active version');
+
+    if (tmpl.code === TOUR_OPERATOR_SEQUENCE_KEY) {
+      try {
+        validateTourOperatorBookingDates({
+          invoiceDate: normalizedInvoiceDate,
+          dynamicValues: (input.dynamicFieldValues || {}) as Record<string, unknown>,
+          requireDates: false,
+        });
+      } catch (err) {
+        throw new ValidationError(err instanceof Error ? err.message : 'Invalid Tour Operator booking dates');
+      }
+    }
 
     const company = await companyService.getProfile();
     let customer = input.customerId
@@ -519,8 +542,8 @@ export const invoiceService = {
             customCustomer: customCustomerPayload
               ? (customCustomerPayload as unknown as Prisma.InputJsonValue)
               : Prisma.JsonNull,
-            invoiceDate: new Date(input.invoiceDate),
-            dueDate: input.dueDate ? new Date(input.dueDate) : null,
+            invoiceDate: new Date(`${normalizedInvoiceDate}T00:00:00.000Z`),
+            dueDate: normalizedDueDate ? new Date(`${normalizedDueDate}T00:00:00.000Z`) : null,
             placeOfSupplyCode: resolvedPosCode,
             isReverseCharge: Boolean(input.isReverseCharge),
             currencyCode: input.currencyCode || tmpl.defaultCurrency,
@@ -594,8 +617,8 @@ export const invoiceService = {
           createdById: user.id,
           documentStatus: 'DRAFT',
           paymentStatus: 'UNPAID',
-          invoiceDate: new Date(input.invoiceDate),
-          dueDate: input.dueDate ? new Date(input.dueDate) : null,
+          invoiceDate: new Date(`${normalizedInvoiceDate}T00:00:00.000Z`),
+          dueDate: normalizedDueDate ? new Date(`${normalizedDueDate}T00:00:00.000Z`) : null,
           placeOfSupplyCode: resolvedPosCode,
           isReverseCharge: Boolean(input.isReverseCharge),
           currencyCode: input.currencyCode || tmpl.defaultCurrency,
@@ -728,6 +751,17 @@ export const invoiceService = {
     const draftCustomer = resolveInvoiceCustomer(draft);
 
     const isTourOperator = draft.template.code === TOUR_OPERATOR_SEQUENCE_KEY;
+    if (isTourOperator) {
+      try {
+        validateTourOperatorBookingDates({
+          invoiceDate: draft.invoiceDate,
+          dynamicValues: dynamicRaw,
+          requireDates: true,
+        });
+      } catch (err) {
+        throw new ValidationError(err instanceof Error ? err.message : 'Invalid Tour Operator booking dates');
+      }
+    }
     let normalizedCustomCode = '';
     if (isTourOperator) {
       const rawCode = customInvoiceCode ?? dynamicRaw.__customInvoiceCode;
@@ -1164,6 +1198,285 @@ export const invoiceService = {
     });
 
     return this.getById(id, user);
+  },
+
+  async bulkDeleteDrafts(ids: string[], user: AuthUserContext) {
+    if (!user.permissions.includes('invoices:delete_draft')) {
+      throw new ForbiddenError('Missing required permission: invoices:delete_draft');
+    }
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      throw new ValidationError('At least one invoice ID is required');
+    }
+
+    const prisma = await getPrisma();
+    const canReadAll = user.permissions.includes('invoices:read_all');
+
+    const { deletedSummaries, deletedIds, skipped, removedFiles } = await prisma.$transaction(async (tx) => {
+      const found = await tx.invoice.findMany({
+        where: { id: { in: uniqueIds } },
+        select: {
+          id: true,
+          invoiceNumber: true,
+          documentStatus: true,
+          createdById: true,
+          grandTotal: true,
+          invoiceDate: true,
+          latestPdfFileId: true,
+          customCustomer: true,
+          customer: { select: { name: true } },
+          _count: { select: { payments: true, creditDebitNotes: true } },
+        },
+      });
+      const foundMap = new Map(found.map((inv) => [inv.id, inv]));
+      const snapshots = await tx.invoiceSnapshot.findMany({
+        where: { invoiceId: { in: uniqueIds } },
+        select: { invoiceId: true },
+      });
+      const snapshotSet = new Set(snapshots.map((s) => s.invoiceId));
+
+      const eligible: typeof found = [];
+      const skippedRows: Array<{ id: string; invoiceNumber: string | null; documentStatus: string; reason: string }> = [];
+
+      for (const id of uniqueIds) {
+        const inv = foundMap.get(id);
+        if (!inv) {
+          skippedRows.push({ id, invoiceNumber: null, documentStatus: 'UNKNOWN', reason: 'Invoice not found' });
+          continue;
+        }
+        if (!canReadAll && inv.createdById !== user.id) {
+          skippedRows.push({
+            id: inv.id,
+            invoiceNumber: inv.invoiceNumber,
+            documentStatus: inv.documentStatus,
+            reason: 'You do not have permission to delete another user draft',
+          });
+          continue;
+        }
+        if (inv.documentStatus !== 'DRAFT' || Boolean(inv.invoiceNumber)) {
+          skippedRows.push({
+            id: inv.id,
+            invoiceNumber: inv.invoiceNumber,
+            documentStatus: inv.documentStatus,
+            reason: 'Only unissued draft invoices can be permanently deleted; use Void / Cancel for issued invoices',
+          });
+          continue;
+        }
+        if (inv._count.payments > 0) {
+          skippedRows.push({
+            id: inv.id,
+            invoiceNumber: inv.invoiceNumber,
+            documentStatus: inv.documentStatus,
+            reason: 'Draft has linked payment records and cannot be deleted',
+          });
+          continue;
+        }
+        if (inv._count.creditDebitNotes > 0) {
+          skippedRows.push({
+            id: inv.id,
+            invoiceNumber: inv.invoiceNumber,
+            documentStatus: inv.documentStatus,
+            reason: 'Draft has linked credit/debit notes and cannot be deleted',
+          });
+          continue;
+        }
+        if (snapshotSet.has(inv.id)) {
+          skippedRows.push({
+            id: inv.id,
+            invoiceNumber: inv.invoiceNumber,
+            documentStatus: inv.documentStatus,
+            reason: 'Invoice has an immutable snapshot and cannot be deleted',
+          });
+          continue;
+        }
+        eligible.push(inv);
+      }
+
+      if (eligible.length === 0) {
+        const firstReason = skippedRows[0]?.reason || 'No eligible draft invoices found for deletion.';
+        throw new ConflictError(firstReason, 'NO_ELIGIBLE_DRAFTS');
+      }
+
+      const eligibleIds = eligible.map((e) => e.id);
+      const explicitFileIds = eligible
+        .map((e) => e.latestPdfFileId)
+        .filter((fid): fid is string => Boolean(fid));
+
+      const filesToRemove = await tx.storedFile.findMany({
+        where: {
+          OR: [
+            { entityType: 'INVOICE', entityId: { in: eligibleIds } },
+            ...(explicitFileIds.length > 0 ? [{ id: { in: explicitFileIds } }] : []),
+          ],
+        },
+        select: { id: true, storageProvider: true, storageKey: true },
+      });
+
+      if (filesToRemove.length > 0) {
+        await tx.storedFile.deleteMany({
+          where: { id: { in: filesToRemove.map((f) => f.id) } },
+        });
+      }
+
+      const draftLinks = eligibleIds.flatMap((eid) => [
+        `/invoices/${eid}/edit`,
+        `/invoices/${eid}/preview`,
+      ]);
+      await tx.notification.deleteMany({
+        where: { linkTo: { in: draftLinks } },
+      });
+
+      await tx.invoiceItem.deleteMany({
+        where: { invoiceId: { in: eligibleIds } },
+      });
+
+      await tx.invoice.deleteMany({
+        where: { id: { in: eligibleIds }, documentStatus: 'DRAFT' },
+      });
+
+      const summaries = eligible.map((e) => ({
+        id: e.id,
+        customerName:
+          e.customer?.name ||
+          ((e.customCustomer as Record<string, unknown> | null)?.name as string | undefined) ||
+          'Walk-in Customer',
+        grandTotal: Number(e.grandTotal),
+        invoiceDate: e.invoiceDate.toISOString().slice(0, 10),
+      }));
+
+      await auditService.record(
+        {
+          actorUserId: user.id,
+          action: eligibleIds.length === 1 ? 'DRAFT_INVOICE_DELETED' : 'BULK_DRAFT_INVOICES_DELETED',
+          entityType: 'INVOICE',
+          entityId: eligibleIds.length === 1 ? eligibleIds[0] : undefined,
+          summary: `Permanently deleted ${eligibleIds.length} draft invoice${eligibleIds.length === 1 ? '' : 's'}`,
+          beforeState: { deletedDrafts: summaries },
+        },
+        tx
+      );
+
+      return {
+        deletedSummaries: summaries,
+        deletedIds: eligibleIds,
+        skipped: skippedRows,
+        removedFiles: filesToRemove,
+      };
+    });
+
+    if (removedFiles.length > 0) {
+      await Promise.allSettled(
+        removedFiles.map((f) => fileService.deletePhysicalObject(f.storageProvider, f.storageKey))
+      );
+    }
+
+    return {
+      deletedIds,
+      deletedCount: deletedIds.length,
+      deletedDrafts: deletedSummaries,
+      skipped,
+    };
+  },
+
+  async bulkCancel(ids: string[], reason: string, user: AuthUserContext) {
+    if (!user.permissions.includes('invoices:cancel')) {
+      throw new ForbiddenError('Missing required permission: invoices:cancel');
+    }
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
+      throw new ValidationError('Cancellation / void reason must be at least 3 characters');
+    }
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      throw new ValidationError('At least one invoice ID is required');
+    }
+
+    const prisma = await getPrisma();
+    const canReadAll = user.permissions.includes('invoices:read_all');
+
+    return prisma.$transaction(async (tx) => {
+      const found = await tx.invoice.findMany({
+        where: { id: { in: uniqueIds } },
+        select: { id: true, invoiceNumber: true, documentStatus: true, createdById: true },
+      });
+      const foundMap = new Map(found.map((inv) => [inv.id, inv]));
+
+      const eligible: typeof found = [];
+      const skipped: Array<{ id: string; invoiceNumber: string | null; documentStatus: string; reason: string }> = [];
+
+      for (const id of uniqueIds) {
+        const inv = foundMap.get(id);
+        if (!inv) {
+          skipped.push({ id, invoiceNumber: null, documentStatus: 'UNKNOWN', reason: 'Invoice not found' });
+          continue;
+        }
+        if (!canReadAll && inv.createdById !== user.id) {
+          skipped.push({
+            id: inv.id,
+            invoiceNumber: inv.invoiceNumber,
+            documentStatus: inv.documentStatus,
+            reason: 'You do not have permission to void another user invoice',
+          });
+          continue;
+        }
+        if (inv.documentStatus === 'CANCELLED') {
+          skipped.push({
+            id: inv.id,
+            invoiceNumber: inv.invoiceNumber,
+            documentStatus: inv.documentStatus,
+            reason: 'Invoice is already cancelled',
+          });
+          continue;
+        }
+        if (inv.documentStatus === 'DRAFT') {
+          skipped.push({
+            id: inv.id,
+            invoiceNumber: inv.invoiceNumber,
+            documentStatus: inv.documentStatus,
+            reason: 'Draft invoices should be deleted instead of voided',
+          });
+          continue;
+        }
+        eligible.push(inv);
+      }
+
+      if (eligible.length === 0) {
+        const firstReason = skipped[0]?.reason || 'No eligible issued invoices found to void/cancel.';
+        throw new ConflictError(firstReason, 'NO_ELIGIBLE_ISSUED_INVOICES');
+      }
+
+      const now = new Date();
+      const eligibleIds = eligible.map((e) => e.id);
+      await tx.invoice.updateMany({
+        where: { id: { in: eligibleIds }, documentStatus: { notIn: ['DRAFT', 'CANCELLED'] } },
+        data: {
+          documentStatus: 'CANCELLED',
+          cancelledAt: now,
+          cancelReason: cleanReason,
+        },
+      });
+
+      for (const inv of eligible) {
+        await auditService.record(
+          {
+            actorUserId: user.id,
+            action: 'INVOICE_CANCELLED',
+            entityType: 'INVOICE',
+            entityId: inv.id,
+            summary: `Voided / cancelled ${inv.invoiceNumber || inv.id}: ${cleanReason}`,
+            beforeState: { documentStatus: inv.documentStatus },
+            afterState: { documentStatus: 'CANCELLED', cancelReason: cleanReason },
+          },
+          tx
+        );
+      }
+
+      return {
+        cancelledIds: eligibleIds,
+        cancelledCount: eligibleIds.length,
+        skipped,
+      };
+    });
   },
 
   async duplicate(id: string, user: AuthUserContext) {

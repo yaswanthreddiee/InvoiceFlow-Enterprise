@@ -57,6 +57,14 @@ import type {
 } from '@/types';
 import { evaluateVisibilityRule } from '@/utils/conditionEvaluator';
 import { validateDynamicFormValues } from '@/utils/dynamicZodSchema';
+import {
+  addDaysDateOnly,
+  computeTourOperatorDateBounds,
+  formatDdMmYyyy,
+  getLocalTodayDateOnly,
+  normalizeDateOnly,
+  validateTourOperatorBookingDates,
+} from '@/utils/dateOnly';
 import { formatCurrency } from '@/utils/formatters';
 import { calculateInvoicePreview, type LineItemInput } from '@/utils/safeFormulaEvaluator';
 import { InvoiceDocumentPreview } from './InvoiceDocumentPreview';
@@ -196,9 +204,11 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
   }));
   const [savingCustomCust, setSavingCustomCust] = useState(false);
   const [savedCustomNotice, setSavedCustomNotice] = useState<string | null>(null);
-  const [invoiceDate, setInvoiceDate] = useState(initialInvoice?.invoiceDate || new Date().toISOString().slice(0, 10));
+  const [invoiceDate, setInvoiceDate] = useState(
+    initialInvoice?.invoiceDate || getLocalTodayDateOnly()
+  );
   const [dueDate, setDueDate] = useState(
-    initialInvoice?.dueDate || new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10)
+    initialInvoice?.dueDate || addDaysDateOnly(getLocalTodayDateOnly(), 15) || ''
   );
   const [placeOfSupplyCode, setPlaceOfSupplyCode] = useState(
     initialInvoice?.placeOfSupplyCode || customers[0]?.stateCode || company.stateCode
@@ -565,8 +575,98 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
     }
   };
 
+  const tourDateBounds = useMemo(
+    () =>
+      isTourOperator
+        ? computeTourOperatorDateBounds(invoiceDate, dynamicValues.travel_departure_date)
+        : null,
+    [isTourOperator, invoiceDate, dynamicValues.travel_departure_date]
+  );
+
+  const handleInvoiceDateChange = (nextDateRaw: string) => {
+    setInvoiceDate(nextDateRaw);
+    if (!isTourOperator) return;
+
+    const nextInv = normalizeDateOnly(nextDateRaw);
+    if (!nextInv) return;
+
+    const nextDynUpdates: Record<string, unknown> = {};
+    const nextErrUpdates: Record<string, string | null> = {};
+
+    const rawDep = dynamicValues.travel_departure_date;
+    const hasDep = typeof rawDep === 'string' && rawDep.trim() !== '';
+    const normDep = hasDep ? normalizeDateOnly(rawDep) : null;
+    let effectiveDep: string | null = normDep;
+
+    if (hasDep && (!normDep || normDep < nextInv)) {
+      nextDynUpdates.travel_departure_date = '';
+      effectiveDep = null;
+      nextErrUpdates.travel_departure_date = `Travel Departure cannot be earlier than Invoice Date (${formatDdMmYyyy(nextInv)}). Please select a valid date.`;
+    } else if (!hasDep || (normDep && normDep >= nextInv)) {
+      nextErrUpdates.travel_departure_date = null;
+    }
+
+    const rawRet = dynamicValues.return_date;
+    const hasRet = typeof rawRet === 'string' && rawRet.trim() !== '';
+    const normRet = hasRet ? normalizeDateOnly(rawRet) : null;
+    if (hasRet && (!normRet || normRet <= nextInv || (effectiveDep && normRet <= effectiveDep))) {
+      nextDynUpdates.return_date = '';
+      nextErrUpdates.return_date =
+        effectiveDep && normRet && normRet <= effectiveDep
+          ? `Return Date must be after Travel Departure (${formatDdMmYyyy(effectiveDep)}). Please select a valid date.`
+          : `Return Date must be after Invoice Date (${formatDdMmYyyy(nextInv)}). Please select a valid date.`;
+    } else if (normRet && normRet > nextInv && (!effectiveDep || normRet > effectiveDep)) {
+      nextErrUpdates.return_date = null;
+    }
+
+    if (Object.keys(nextDynUpdates).length > 0) {
+      setDynamicValues((prev) => ({ ...prev, ...nextDynUpdates }));
+    }
+    if (Object.keys(nextErrUpdates).length > 0) {
+      setFieldErrors((prev) => {
+        const next = { ...prev };
+        for (const [k, msg] of Object.entries(nextErrUpdates)) {
+          if (msg === null) delete next[k];
+          else next[k] = msg;
+        }
+        return next;
+      });
+    }
+  };
+
   const handleFieldChange = (fieldKey: string, val: unknown) => {
-    setDynamicValues((prev) => ({ ...prev, [fieldKey]: val }));
+    const nextDynamic = { ...dynamicValues, [fieldKey]: val };
+    const extraErrors: Record<string, string | null> = {};
+
+    if (isTourOperator && fieldKey === 'travel_departure_date') {
+      const dateErrs = validateTourOperatorBookingDates({
+        invoiceDate,
+        dynamicValues: nextDynamic,
+      });
+      extraErrors.travel_departure_date = dateErrs.travel_departure_date ?? null;
+
+      const rawRet = nextDynamic.return_date;
+      const hasRet = typeof rawRet === 'string' && rawRet.trim() !== '';
+      const normDep = normalizeDateOnly(val);
+      const normInv = normalizeDateOnly(invoiceDate);
+      const normRet = hasRet ? normalizeDateOnly(rawRet) : null;
+      if (hasRet && (!normRet || (normInv && normRet <= normInv) || (normDep && normRet <= normDep))) {
+        nextDynamic.return_date = '';
+        extraErrors.return_date = normDep
+          ? `Return Date must be after Travel Departure (${formatDdMmYyyy(normDep)}). Please select a valid date.`
+          : `Return Date must be after Invoice Date (${normInv ? formatDdMmYyyy(normInv) : ''}). Please select a valid date.`;
+      } else {
+        extraErrors.return_date = dateErrs.return_date ?? null;
+      }
+    } else if (isTourOperator && fieldKey === 'return_date') {
+      const dateErrs = validateTourOperatorBookingDates({
+        invoiceDate,
+        dynamicValues: nextDynamic,
+      });
+      extraErrors.return_date = dateErrs.return_date ?? null;
+    }
+
+    setDynamicValues(nextDynamic);
     if (isTourOperator && fieldKey === 'package_name') {
       const nextName = String(val ?? '');
       setItems((prev) =>
@@ -581,10 +681,14 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
         })
       );
     }
-    if (fieldErrors[fieldKey]) {
+    if (fieldErrors[fieldKey] || Object.keys(extraErrors).length > 0) {
       setFieldErrors((prev) => {
         const next = { ...prev };
         delete next[fieldKey];
+        for (const [k, msg] of Object.entries(extraErrors)) {
+          if (msg === null) delete next[k];
+          else next[k] = msg;
+        }
         return next;
       });
     }
@@ -728,8 +832,12 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
       return;
     }
     const dynErrors = validateDynamicFormValues(template.fields, dynamicValues, mode);
-    setFieldErrors(dynErrors);
-    if (Object.keys(dynErrors).length > 0) {
+    const tourDateErrors = isTourOperator
+      ? validateTourOperatorBookingDates({ invoiceDate, dynamicValues })
+      : {};
+    const combinedErrors = { ...dynErrors, ...tourDateErrors };
+    setFieldErrors(combinedErrors);
+    if (Object.keys(combinedErrors).length > 0) {
       setFormBannerError('Please fix the highlighted validation errors before continuing.');
       return;
     }
@@ -994,6 +1102,15 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
         ? 'email'
         : 'text';
 
+    const inputMinDate =
+      field.fieldType === 'date' && isTourOperator
+        ? field.fieldKey === 'return_date'
+          ? tourDateBounds?.minReturnDate || undefined
+          : field.fieldKey === 'travel_departure_date'
+          ? tourDateBounds?.minDepartureDate || undefined
+          : undefined
+        : undefined;
+
     return (
       <TextField
         fullWidth
@@ -1006,6 +1123,7 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
         rows={field.fieldType === 'textarea' || field.fieldType === 'address' ? 2 : undefined}
         InputLabelProps={field.fieldType === 'date' ? { shrink: true } : undefined}
         InputProps={{ readOnly: field.isReadOnly || previewOnly }}
+        inputProps={inputMinDate ? { min: inputMinDate } : undefined}
         value={val === undefined || val === null ? '' : String(val)}
         error={Boolean(err)}
         helperText={err || field.description}
@@ -1275,7 +1393,7 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
                       label="Invoice Date"
                       InputLabelProps={{ shrink: true }}
                       value={invoiceDate}
-                      onChange={(e) => setInvoiceDate(e.target.value)}
+                      onChange={(e) => handleInvoiceDateChange(e.target.value)}
                     />
                   </Grid>
                   <Grid size={{ xs: 6, sm: 4 }}>

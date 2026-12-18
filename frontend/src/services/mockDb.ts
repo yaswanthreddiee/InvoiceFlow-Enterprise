@@ -55,7 +55,7 @@ const ALL_PERMS: PermissionCode[] = [
   'templates:read_published', 'templates:write', 'templates:publish', 'templates:archive',
   'customers:read', 'customers:write', 'products:read', 'products:read_cost', 'products:write',
   'invoices:write_draft', 'invoices:finalize', 'invoices:read_all', 'invoices:read_own',
-  'invoices:pdf', 'invoices:cancel', 'notes:read', 'notes:write', 'payments:read', 'payments:write',
+  'invoices:pdf', 'invoices:delete_draft', 'invoices:cancel', 'notes:read', 'notes:write', 'payments:read', 'payments:write',
   'payments:mark_paid', 'payments:partial', 'payments:history',
   'reports:financial', 'reports:export',
 ];

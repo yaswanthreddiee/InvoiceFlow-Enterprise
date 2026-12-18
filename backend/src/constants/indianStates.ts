@@ -40,6 +40,7 @@ export const PERMISSION_CATALOG = [
   { code: 'invoices:read_all', module: 'Invoices', action: 'View All Invoices', description: 'View company-wide invoices' },
   { code: 'invoices:read_own', module: 'Invoices', action: 'View Own Invoices', description: 'View invoices created by self' },
   { code: 'invoices:pdf', module: 'Invoices', action: 'Download / Print / Share PDF', description: 'Access invoice PDFs and share actions' },
+  { code: 'invoices:delete_draft', module: 'Invoices', action: 'Delete Draft Invoices', description: 'Permanently delete unfinalized draft invoices' },
   { code: 'invoices:cancel', module: 'Invoices', action: 'Cancel / Void Invoices', description: 'Void issued invoices with reason' },
   { code: 'notes:read', module: 'Credit & Debit Notes', action: 'View Notes', description: 'View credit and debit notes' },
   { code: 'notes:write', module: 'Credit & Debit Notes', action: 'Issue Notes', description: 'Create credit and debit notes' },

@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   Box,
+  Button,
   Card,
+  Checkbox,
   InputAdornment,
   Stack,
   Table,
@@ -13,6 +15,8 @@ import {
   TableRow,
   TableSortLabel,
   TextField,
+  Tooltip,
+  Typography,
 } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
 import { EmptyState } from './EmptyState';
@@ -44,6 +48,11 @@ interface DataTableProps<T> {
   onEmptyAction?: () => void;
   onRowClick?: (row: T) => void;
   initialRowsPerPage?: number;
+  selectable?: boolean;
+  selectedIds?: string[];
+  onSelectionChange?: (nextSelectedIds: string[]) => void;
+  isRowSelectable?: (row: T) => boolean;
+  itemLabelPlural?: string;
 }
 
 export function DataTable<T>({
@@ -62,6 +71,11 @@ export function DataTable<T>({
   onEmptyAction,
   onRowClick,
   initialRowsPerPage = 10,
+  selectable = false,
+  selectedIds = [],
+  onSelectionChange,
+  isRowSelectable,
+  itemLabelPlural = 'records',
 }: DataTableProps<T>) {
   const [search, setSearch] = useState('');
   const [sortCol, setSortCol] = useState<string | null>(null);
@@ -93,6 +107,44 @@ export function DataTable<T>({
     () => sorted.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage),
     [sorted, page, rowsPerPage]
   );
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const canSelectRow = (row: T) => (isRowSelectable ? isRowSelectable(row) : true);
+  const pageSelectableIds = useMemo(
+    () => paged.filter((r) => (isRowSelectable ? isRowSelectable(r) : true)).map((r) => getRowId(r)),
+    [paged, isRowSelectable, getRowId]
+  );
+  const allSelectableIds = useMemo(
+    () => sorted.filter((r) => (isRowSelectable ? isRowSelectable(r) : true)).map((r) => getRowId(r)),
+    [sorted, isRowSelectable, getRowId]
+  );
+  const allPageSelected =
+    pageSelectableIds.length > 0 && pageSelectableIds.every((id) => selectedSet.has(id));
+  const somePageSelected =
+    pageSelectableIds.some((id) => selectedSet.has(id)) && !allPageSelected;
+  const allMatchingSelected =
+    allSelectableIds.length > 0 && allSelectableIds.every((id) => selectedSet.has(id));
+
+  const handleToggleAllPage = () => {
+    if (!onSelectionChange) return;
+    if (allPageSelected) {
+      const pageSet = new Set(pageSelectableIds);
+      onSelectionChange(selectedIds.filter((id) => !pageSet.has(id)));
+    } else {
+      const next = new Set(selectedIds);
+      for (const id of pageSelectableIds) next.add(id);
+      onSelectionChange(Array.from(next));
+    }
+  };
+
+  const handleToggleRow = (id: string) => {
+    if (!onSelectionChange) return;
+    if (selectedSet.has(id)) {
+      onSelectionChange(selectedIds.filter((x) => x !== id));
+    } else {
+      onSelectionChange([...selectedIds, id]);
+    }
+  };
 
   const handleSort = (colId: string) => {
     if (sortCol === colId) {
@@ -151,10 +203,79 @@ export function DataTable<T>({
         />
       ) : (
         <>
+          {selectable && sorted.length > paged.length && (allPageSelected || somePageSelected || allMatchingSelected) && (
+            <Box
+              sx={{
+                px: 2,
+                py: 1,
+                bgcolor: 'action.hover',
+                borderBottom: 1,
+                borderColor: 'divider',
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 1.5,
+              }}
+            >
+              {allMatchingSelected ? (
+                <>
+                  <Typography variant="caption" color="text.secondary" fontWeight={600}>
+                    All {allSelectableIds.length} matching {itemLabelPlural} across all pages are selected.
+                  </Typography>
+                  <Button
+                    size="small"
+                    variant="text"
+                    onClick={() => onSelectionChange?.([])}
+                    sx={{ py: 0, textTransform: 'none' }}
+                  >
+                    Clear selection
+                  </Button>
+                </>
+              ) : allPageSelected ? (
+                <>
+                  <Typography variant="caption" color="text.secondary" fontWeight={600}>
+                    All {pageSelectableIds.length} {itemLabelPlural} on this page are selected (current page only).
+                  </Typography>
+                  <Button
+                    size="small"
+                    variant="text"
+                    onClick={() => onSelectionChange?.(allSelectableIds)}
+                    sx={{ py: 0, textTransform: 'none' }}
+                  >
+                    Select all {allSelectableIds.length} matching {itemLabelPlural} across all pages
+                  </Button>
+                </>
+              ) : (
+                <Typography variant="caption" color="text.secondary">
+                  Select All applies to the current page ({paged.length} of {sorted.length} {itemLabelPlural}).
+                </Typography>
+              )}
+            </Box>
+          )}
           <TableContainer>
             <Table size="small">
               <TableHead>
                 <TableRow>
+                  {selectable && (
+                    <TableCell padding="checkbox" sx={{ width: 44, py: 1.5 }}>
+                      <Tooltip
+                        title={
+                          sorted.length > paged.length
+                            ? 'Select all on current page'
+                            : 'Select all'
+                        }
+                      >
+                        <Checkbox
+                          size="small"
+                          indeterminate={somePageSelected}
+                          checked={allPageSelected}
+                          disabled={pageSelectableIds.length === 0}
+                          onChange={handleToggleAllPage}
+                          inputProps={{ 'aria-label': `Select all ${itemLabelPlural} on current page` }}
+                        />
+                      </Tooltip>
+                    </TableCell>
+                  )}
                   {columns.map((col) => (
                     <TableCell
                       key={col.id}
@@ -177,24 +298,45 @@ export function DataTable<T>({
                 </TableRow>
               </TableHead>
               <TableBody>
-                {paged.map((row) => (
-                  <TableRow
-                    key={getRowId(row)}
-                    hover
-                    onClick={onRowClick ? () => onRowClick(row) : undefined}
-                    sx={{ cursor: onRowClick ? 'pointer' : 'default' }}
-                  >
-                    {columns.map((col) => (
-                      <TableCell
-                        key={col.id}
-                        align={col.align ?? 'left'}
-                        sx={{ py: 1.35, fontVariantNumeric: 'tabular-nums' }}
-                      >
-                        {col.render(row)}
-                      </TableCell>
-                    ))}
-                  </TableRow>
-                ))}
+                {paged.map((row) => {
+                  const rowId = getRowId(row);
+                  const rowChecked = selectedSet.has(rowId);
+                  const rowEnabled = canSelectRow(row);
+                  return (
+                    <TableRow
+                      key={rowId}
+                      hover
+                      selected={selectable && rowChecked}
+                      onClick={onRowClick ? () => onRowClick(row) : undefined}
+                      sx={{ cursor: onRowClick ? 'pointer' : 'default' }}
+                    >
+                      {selectable && (
+                        <TableCell
+                          padding="checkbox"
+                          onClick={(e) => e.stopPropagation()}
+                          sx={{ py: 1.35 }}
+                        >
+                          <Checkbox
+                            size="small"
+                            checked={rowChecked}
+                            disabled={!rowEnabled}
+                            onChange={() => handleToggleRow(rowId)}
+                            inputProps={{ 'aria-label': `Select row ${rowId}` }}
+                          />
+                        </TableCell>
+                      )}
+                      {columns.map((col) => (
+                        <TableCell
+                          key={col.id}
+                          align={col.align ?? 'left'}
+                          sx={{ py: 1.35, fontVariantNumeric: 'tabular-nums' }}
+                        >
+                          {col.render(row)}
+                        </TableCell>
+                      ))}
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </TableContainer>

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { env } from '../../config/env.js';
 import { getPrisma } from '../../db/prisma.js';
@@ -166,5 +166,17 @@ export const fileService = {
     if (record?.storageProvider !== 'S3') return null;
     const cmd = new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: record.storageKey });
     return getSignedUrl(getS3Client(), cmd, { expiresIn: env.SIGNED_URL_TTL_SECONDS });
+  },
+
+  async deletePhysicalObject(storageProvider: string, storageKey: string): Promise<void> {
+    if (!storageKey) return;
+    if (storageProvider === 'S3') {
+      await getS3Client()
+        .send(new DeleteObjectCommand({ Bucket: env.S3_BUCKET, Key: storageKey }))
+        .catch(() => {});
+      return;
+    }
+    const absPath = path.join(sanitizeStorageBaseDir(), storageKey);
+    await fs.unlink(absPath).catch(() => {});
   },
 };

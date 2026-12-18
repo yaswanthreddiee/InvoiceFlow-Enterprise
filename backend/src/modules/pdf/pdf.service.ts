@@ -25,10 +25,11 @@ function formatAddressLine(addr: unknown, stateName: unknown, pinCode: unknown, 
 
 function formatPdfDate(val: unknown): string {
   if (!val) return '—';
-  const str = typeof val === 'string' ? val : val instanceof Date ? val.toISOString().slice(0, 10) : String(val);
-  const d = new Date(str.length === 10 ? `${str}T00:00:00Z` : str);
-  if (Number.isNaN(d.getTime())) return escapeHtml(str);
-  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  const raw = typeof val === 'string' ? val.trim() : val instanceof Date ? val.toISOString().slice(0, 10) : String(val).trim();
+  const isoPrefix = /^(\d{4}-\d{2}-\d{2})(?:T.*)?$/.exec(raw);
+  const d = new Date(isoPrefix ? `${isoPrefix[1]}T00:00:00Z` : raw);
+  if (Number.isNaN(d.getTime())) return escapeHtml(raw);
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
 }
 
 interface PdfLayoutBlockRaw {

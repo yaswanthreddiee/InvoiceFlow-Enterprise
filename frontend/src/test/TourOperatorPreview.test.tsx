@@ -279,4 +279,43 @@ describe('Tour Operator GST Tax Invoice Preview', () => {
 
     resolveSecondCall!({ ...db.invoices[0], invoiceNumber: 'INV-VIS-876ONE', paymentStatus: 'PAID' });
   }, 60000);
+
+  it('dynamically enforces Return Date min (> Invoice Date & Travel Departure) and clears invalid Return Date when Invoice Date moves forward', async () => {
+    const db = resetMockDb();
+    const tourTemplate = db.templates.find((t) => t.code === 'TOUR_OPERATOR_GST_V1')!;
+
+    render(
+      <DynamicFormRenderer
+        template={tourTemplate}
+        company={db.company}
+        customers={db.customers}
+        products={[]}
+        canRecordPayment
+        canMarkPaid
+        onSaveDraft={vi.fn()}
+        onFinalize={vi.fn()}
+      />
+    );
+
+    const invInput = screen.getByLabelText(/Invoice Date/i) as HTMLInputElement;
+    const depInput = screen.getByLabelText(/Travel Departure/i) as HTMLInputElement;
+    const retInput = screen.getByLabelText(/Return Date/i) as HTMLInputElement;
+
+    fireEvent.change(invInput, { target: { value: '2026-12-18' } });
+    expect(depInput.min).toBe('2026-12-18');
+    expect(retInput.min).toBe('2026-12-19');
+
+    fireEvent.change(depInput, { target: { value: '2026-12-20' } });
+    expect(retInput.min).toBe('2026-12-21');
+
+    fireEvent.change(retInput, { target: { value: '2026-12-22' } });
+    expect(retInput.value).toBe('2026-12-22');
+
+    // Moving Invoice Date forward to 2026-12-25 invalidates existing departure (2026-12-20) and return (2026-12-22) -> both cleared with error
+    fireEvent.change(invInput, { target: { value: '2026-12-25' } });
+    expect(depInput.value).toBe('');
+    expect(retInput.value).toBe('');
+    expect(retInput.min).toBe('2026-12-26');
+    expect(await screen.findByText(/Return Date must be after Invoice Date/i)).toBeInTheDocument();
+  });
 });

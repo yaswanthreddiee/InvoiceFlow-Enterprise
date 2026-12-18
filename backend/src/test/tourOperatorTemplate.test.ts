@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { seedDatabase } from '../../prisma/seed.js';
 import { createApp } from '../app.js';
 import { env } from '../config/env.js';
-import { closeDb, initInMemoryTestDb } from '../db/prisma.js';
+import { closeDb, getPrisma, initInMemoryTestDb } from '../db/prisma.js';
 import { calculationService } from '../modules/calculations/calculation.service.js';
 import { closePdfBrowser, pdfService } from '../modules/pdf/pdf.service.js';
 
@@ -577,5 +577,172 @@ describe('Tour Operator GST Tax Invoice Template & Lifecycle', () => {
     const pdfBin = await request(app).get(pdfRes.body.data.downloadPath);
     expect(pdfBin.status).toBe(200);
     expect(Buffer.from(pdfBin.body).subarray(0, 4).toString()).toBe('%PDF');
+  });
+
+  it('enforces Tour Operator booking date rules (Return Date > Invoice Date & Travel Departure) on API requests', async () => {
+    const baseInvalid = {
+      templateId: tourTemplateId,
+      customerId: localCustomerId,
+      invoiceDate: '2026-12-18',
+      placeOfSupplyCode: '29',
+      items: [{ itemName: 'Date Rule Check', hsnSac: '998552', quantity: 1, unit: 'PKG', unitPrice: 15000, gstRate: 5, isTaxInclusive: true }],
+    };
+
+    // Return Date equal to Invoice Date -> rejected (422)
+    const equalToInv = await request(app)
+      .post('/api/invoices')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        ...baseInvalid,
+        dynamicFieldValues: {
+          package_name: 'Date Rule Check',
+          booking_reference: 'DT-01',
+          travel_departure_date: '2026-12-18',
+          return_date: '2026-12-18',
+          number_of_guests: 2,
+          adults_count: 2,
+        },
+      });
+    expect(equalToInv.status).toBe(422);
+
+    // Return Date earlier than Invoice Date -> rejected (422)
+    const beforeInv = await request(app)
+      .post('/api/invoices')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        ...baseInvalid,
+        dynamicFieldValues: {
+          package_name: 'Date Rule Check',
+          booking_reference: 'DT-02',
+          travel_departure_date: '2026-12-19',
+          return_date: '2026-12-17',
+          number_of_guests: 2,
+          adults_count: 2,
+        },
+      });
+    expect(beforeInv.status).toBe(422);
+
+    // Travel Departure earlier than Invoice Date -> rejected (422)
+    const depBeforeInv = await request(app)
+      .post('/api/invoices')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        ...baseInvalid,
+        dynamicFieldValues: {
+          package_name: 'Date Rule Check',
+          booking_reference: 'DT-03',
+          travel_departure_date: '2026-12-17',
+          return_date: '2026-12-22',
+          number_of_guests: 2,
+          adults_count: 2,
+        },
+      });
+    expect(depBeforeInv.status).toBe(422);
+
+    // Valid dates: Invoice 2026-12-18, Departure 2026-12-20, Return 2026-12-24 -> succeeds (201)
+    const validRes = await request(app)
+      .post('/api/invoices')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        ...baseInvalid,
+        dynamicFieldValues: {
+          package_name: 'Date Rule Check',
+          booking_reference: 'DT-04',
+          travel_departure_date: '2026-12-20',
+          return_date: '2026-12-24',
+          number_of_guests: 2,
+          adults_count: 2,
+        },
+      });
+    expect(validRes.status).toBe(201);
+  });
+
+  it('supports Admin-only bulk draft deletion with dependent file cleanup, blocks employee deletion, and preserves issued invoices', async () => {
+    const draftPayload = {
+      templateId: tourTemplateId,
+      customerId: localCustomerId,
+      invoiceDate: '2026-12-18',
+      placeOfSupplyCode: '29',
+      dynamicFieldValues: {
+        package_name: 'Disposable Draft Tour',
+        booking_reference: 'DEL-01',
+        travel_departure_date: '2026-12-20',
+        return_date: '2026-12-23',
+        number_of_guests: 2,
+        adults_count: 2,
+      },
+      items: [{ itemName: 'Disposable Draft Tour', hsnSac: '998552', quantity: 1, unit: 'PKG', unitPrice: 12000, gstRate: 5, isTaxInclusive: true }],
+    };
+
+    const d1 = await request(app).post('/api/invoices').set('Authorization', `Bearer ${adminToken}`).send(draftPayload);
+    const d2 = await request(app).post('/api/invoices').set('Authorization', `Bearer ${adminToken}`).send(draftPayload);
+    expect(d1.status).toBe(201);
+    expect(d2.status).toBe(201);
+    const draftId1 = d1.body.data.id as string;
+    const draftId2 = d2.body.data.id as string;
+
+    // Generate a PDF on draft 1 to verify StoredFile cleanup on deletion
+    const draftPdf = await request(app).get(`/api/invoices/${draftId1}/pdf`).set('Authorization', `Bearer ${adminToken}`);
+    expect(draftPdf.status).toBe(200);
+    const storedFileId = draftPdf.body.data.fileId as string;
+    expect(storedFileId).toBeTruthy();
+
+    // Also create an ISSUED invoice that must NOT be deleted by bulk-delete
+    const issuedRes = await request(app)
+      .post('/api/invoices/save-and-finalize')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        ...draftPayload,
+        customInvoiceCode: 'Z99',
+        idempotencyKey: 'bulk-del-issued-guard',
+        initialPayment: { paymentStatus: 'PAID', amount: 12000, paymentMethod: 'UPI', paymentDate: '2026-12-18' },
+      });
+    expect(issuedRes.status).toBe(201);
+    const issuedId = issuedRes.body.data.id as string;
+
+    // Ordinary employee cannot bulk-delete drafts -> 403 FORBIDDEN
+    const empDelete = await request(app)
+      .post('/api/invoices/bulk-delete')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ ids: [draftId1] });
+    expect(empDelete.status).toBe(403);
+
+    // Admin attempting to bulk-delete ONLY an issued invoice -> rejected (409)
+    const issuedOnlyDel = await request(app)
+      .post('/api/invoices/bulk-delete')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ ids: [issuedId] });
+    expect(issuedOnlyDel.status).toBe(409);
+
+    // Admin bulk-deletes both drafts (+ ignores issuedId safely in skipped) -> 200
+    const adminBulkDel = await request(app)
+      .post('/api/invoices/bulk-delete')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ ids: [draftId1, draftId2, issuedId] });
+    expect(adminBulkDel.status).toBe(200);
+    expect(adminBulkDel.body.data.deletedCount).toBe(2);
+    expect(adminBulkDel.body.data.deletedIds).toEqual(expect.arrayContaining([draftId1, draftId2]));
+    expect(adminBulkDel.body.data.skipped).toHaveLength(1);
+    expect(adminBulkDel.body.data.skipped[0].id).toBe(issuedId);
+
+    // Verify drafts & dependent StoredFile are removed, while Issued invoice & AuditLog remain intact
+    const prisma = await getPrisma();
+    expect(await prisma.invoice.findUnique({ where: { id: draftId1 } })).toBeNull();
+    expect(await prisma.invoice.findUnique({ where: { id: draftId2 } })).toBeNull();
+    expect(await prisma.storedFile.findUnique({ where: { id: storedFileId } })).toBeNull();
+    const stillIssued = await prisma.invoice.findUnique({ where: { id: issuedId } });
+    expect(stillIssued?.documentStatus).toBe('ISSUED');
+    const delAudit = await prisma.auditLog.findFirst({ where: { action: 'BULK_DRAFT_INVOICES_DELETED' } });
+    expect(delAudit).toBeTruthy();
+
+    // Admin controlled bulk Void / Cancel on the issued invoice -> marks CANCELLED
+    const bulkCancelRes = await request(app)
+      .post('/api/invoices/bulk-cancel')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ ids: [issuedId], reason: 'Test void workflow for issued invoice' });
+    expect(bulkCancelRes.status).toBe(200);
+    expect(bulkCancelRes.body.data.cancelledCount).toBe(1);
+    const afterCancel = await prisma.invoice.findUnique({ where: { id: issuedId } });
+    expect(afterCancel?.documentStatus).toBe('CANCELLED');
   });
 });
