@@ -6,7 +6,9 @@ import { invalidateCache } from './shared/cache.js';
 import { logger } from './shared/logger.js';
 import { archiveObsoleteDemoTemplates, seedDatabase } from '../prisma/seed.js';
 
-const PERF_INDEX_STATEMENTS = [
+const STARTUP_DDL_STATEMENTS = [
+  `ALTER TABLE "invoices" ADD COLUMN IF NOT EXISTS "finalization_idempotency_key" VARCHAR(120)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "invoices_finalization_idempotency_key_key" ON "invoices"("finalization_idempotency_key")`,
   `CREATE INDEX IF NOT EXISTS "idx_templates_deleted_status_updated" ON "templates"("deleted_at", "status", "updated_at" DESC)`,
   `CREATE INDEX IF NOT EXISTS "idx_invoices_created_at_desc" ON "invoices"("created_at" DESC)`,
   `CREATE INDEX IF NOT EXISTS "idx_invoices_doc_status_date" ON "invoices"("document_status", "invoice_date")`,
@@ -27,19 +29,22 @@ async function bootstrap() {
     }
   }
 
-  // Idempotently ensure performance indexes and archive obsolete demo templates without blocking startup failures
-  (async () => {
-    for (const sql of PERF_INDEX_STATEMENTS) {
-      await prisma.$executeRawUnsafe(sql).catch(() => {});
-    }
-    const count = await archiveObsoleteDemoTemplates(prisma);
-    if (count > 0) {
-      invalidateCache('templates');
-      logger.info({ archivedCount: count }, 'Archived obsolete non-Tour demo templates');
-    }
-  })().catch((err) => {
-    logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'Non-blocking startup index/archive check skipped');
-  });
+  // Ensure idempotency column & performance indexes exist in parallel (1 RTT) before serving requests
+  await Promise.all(
+    STARTUP_DDL_STATEMENTS.map((sql) =>
+      prisma.$executeRawUnsafe(sql).catch(() => {})
+    )
+  );
+  archiveObsoleteDemoTemplates(prisma)
+    .then((count) => {
+      if (count > 0) {
+        invalidateCache('templates');
+        logger.info({ archivedCount: count }, 'Archived obsolete non-Tour demo templates');
+      }
+    })
+    .catch((err) => {
+      logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'Non-blocking startup template archive skipped');
+    });
 
   const app = createApp();
   const server = app.listen(env.PORT, () => {

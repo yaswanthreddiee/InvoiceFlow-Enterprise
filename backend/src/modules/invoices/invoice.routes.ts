@@ -150,6 +150,7 @@ invoiceRouter.put(
 const finalizeSchema = z
   .object({
     customInvoiceCode: z.string().max(20).optional(),
+    idempotencyKey: z.string().min(8).max(120).optional(),
     initialPayment: z
       .object({
         paymentStatus: z.enum(['UNPAID', 'PAID', 'PARTIALLY_PAID']),
@@ -162,6 +163,77 @@ const finalizeSchema = z
   })
   .optional();
 
+const saveAndFinalizeSchema = z
+  .object({
+    id: z.string().uuid().optional(),
+    templateId: z.string().uuid(),
+    customerId: z.string().uuid().optional().nullable(),
+    customCustomer: customCustomerSchema.optional().nullable(),
+    saveAsCustomer: z.boolean().optional(),
+    invoiceDate: z.string().min(8),
+    dueDate: z.string().optional(),
+    placeOfSupplyCode: z.string().optional(),
+    taxType: z
+      .enum([
+        'AUTO',
+        'INTRA_STATE_CGST_SGST',
+        'INTRA_STATE_CGST_UTGST',
+        'INTER_STATE_IGST',
+        'IGST_SEZ_EXPORT',
+        'EXEMPT_OR_ZERO',
+      ])
+      .optional(),
+    targetInclusiveGrandTotal: z.number().nonnegative().optional().nullable(),
+    isReverseCharge: z.boolean().optional(),
+    currencyCode: z.string().length(3).optional(),
+    exchangeRate: z.number().positive().optional(),
+    invoiceDiscountType: z.enum(['NONE', 'FIXED', 'PERCENT']).optional(),
+    invoiceDiscountValue: z.number().min(0).optional(),
+    additionalCharges: z.number().min(0).optional(),
+    dynamicFieldValues: z.record(z.unknown()).optional(),
+    items: z.array(z.any()).min(1),
+    notes: z.string().optional(),
+    termsAndConditions: z.string().optional(),
+    customInvoiceCode: z.string().max(20).optional(),
+    idempotencyKey: z.string().min(8).max(120).optional(),
+    initialPayment: z
+      .object({
+        paymentStatus: z.enum(['UNPAID', 'PAID', 'PARTIALLY_PAID']),
+        amount: z.number().nonnegative(),
+        paymentMethod: z.string().min(1).max(30),
+        transactionReference: z.string().max(120).optional(),
+        paymentDate: z.string().optional(),
+      })
+      .optional(),
+  })
+  .refine((data) => Boolean(data.customerId || data.customCustomer?.name?.trim()), {
+    message: 'Either an existing customerId or customCustomer.name is required',
+    path: ['customerId'],
+  });
+
+invoiceRouter.post(
+  '/save-and-finalize',
+  requireAuth,
+  requirePermission('invoices:write_draft'),
+  requirePermission('invoices:finalize'),
+  validateBody(saveAndFinalizeSchema),
+  async (req: AuthedRequest, res, next) => {
+    try {
+      const headerKey = typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'] : undefined;
+      const data = await invoiceService.saveAndFinalize(
+        {
+          ...req.body,
+          idempotencyKey: req.body?.idempotencyKey || headerKey,
+        },
+        req.user!
+      );
+      res.status(201).json({ success: true, data, meta: { requestId: req.requestId } });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 invoiceRouter.post(
   '/:id/finalize',
   requireAuth,
@@ -169,11 +241,13 @@ invoiceRouter.post(
   validateBody(finalizeSchema),
   async (req: AuthedRequest, res, next) => {
     try {
+      const headerKey = typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'] : undefined;
       const data = await invoiceService.finalize(
         String(req.params.id),
         req.user!,
         req.body?.initialPayment,
-        req.body?.customInvoiceCode
+        req.body?.customInvoiceCode,
+        req.body?.idempotencyKey || headerKey
       );
       res.json({ success: true, data, meta: { requestId: req.requestId } });
     } catch (err) {

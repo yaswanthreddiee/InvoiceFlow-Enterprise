@@ -457,4 +457,125 @@ describe('Tour Operator GST Tax Invoice Template & Lifecycle', () => {
       .set('Authorization', `Bearer ${empToken}`);
     expect(prevInv.body.data.invoiceNumber).toBe('INV-VIS-876ABC');
   });
+
+  it('supports atomic save-and-finalize with idempotency, creates 4 consecutive Paid invoices reliably, and blocks incomplete payments', async () => {
+    const basePayload = {
+      templateId: tourTemplateId,
+      customCustomer: { name: 'Single Click Traveler', stateCode: '37', stateName: 'Andhra Pradesh' },
+      invoiceDate: '2026-12-18',
+      placeOfSupplyCode: '37',
+      dynamicFieldValues: {
+        package_name: 'Andaman Coral Escape',
+        booking_reference: 'AND-101',
+        travel_departure_date: '2027-03-01',
+        return_date: '2027-03-06',
+        number_of_guests: 2,
+        adults_count: 2,
+      },
+      items: [
+        {
+          itemName: 'Andaman Coral Escape',
+          description: 'Holiday Tour Package: Hotel Accommodation, Sightseeing, Guided Transfers & Meal Plan',
+          hsnSac: '998552',
+          quantity: 1,
+          unit: 'PKG',
+          unitPrice: 40000,
+          gstRate: 5,
+          isTaxInclusive: true,
+        },
+      ],
+    };
+
+    // TEST 4: Incomplete or UNPAID settlement on Tour Operator save-and-finalize must fail cleanly
+    const unpaidReject = await request(app)
+      .post('/api/invoices/save-and-finalize')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        ...basePayload,
+        customInvoiceCode: 'P00',
+        initialPayment: { paymentStatus: 'UNPAID', amount: 0, paymentMethod: 'CC' },
+      });
+    expect(unpaidReject.status).toBe(422);
+
+    const shortPayReject = await request(app)
+      .post('/api/invoices/save-and-finalize')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        ...basePayload,
+        customInvoiceCode: 'P00',
+        initialPayment: { paymentStatus: 'PAID', amount: 20000, paymentMethod: 'CC' },
+      });
+    expect(shortPayReject.status).toBe(422);
+
+    // TEST 1, 2, 8: Concurrent / retried save-and-finalize with the same idempotencyKey creates ONLY 1 invoice & 1 payment
+    const idempKey = 'fin-test-idemp-key-001';
+    const [retryA, retryB] = await Promise.all([
+      request(app)
+        .post('/api/invoices/save-and-finalize')
+        .set('Authorization', `Bearer ${empToken}`)
+        .send({
+          ...basePayload,
+          customInvoiceCode: 'P01',
+          idempotencyKey: idempKey,
+          initialPayment: { paymentStatus: 'PAID', amount: 40000, paymentMethod: 'CC', paymentDate: '2026-12-18' },
+        }),
+      request(app)
+        .post('/api/invoices/save-and-finalize')
+        .set('Authorization', `Bearer ${empToken}`)
+        .send({
+          ...basePayload,
+          customInvoiceCode: 'P01',
+          idempotencyKey: idempKey,
+          initialPayment: { paymentStatus: 'PAID', amount: 40000, paymentMethod: 'CC', paymentDate: '2026-12-18' },
+        }),
+    ]);
+    expect(retryA.status).toBe(201);
+    expect(retryB.status).toBe(201);
+    expect(retryA.body.data.id).toBe(retryB.body.data.id);
+    expect(retryA.body.data.invoiceNumber).toBe('INV-VIS-876P01');
+    expect(retryA.body.data.documentStatus).toBe('ISSUED');
+    expect(retryA.body.data.paymentStatus).toBe('PAID');
+    expect(retryA.body.data.paidAmount).toBe(40000);
+    expect(retryA.body.data.outstandingAmount).toBe(0);
+
+    // Only 1 payment record exists for this invoice
+    const pays = await request(app)
+      .get(`/api/invoices/${retryA.body.data.id}/payments`)
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(pays.status).toBe(200);
+    expect(pays.body.data).toHaveLength(1);
+
+    // TEST 3 & 7 & 9: 3 more consecutive invoices (total 4) all persist PAID cleanly and generate PDF
+    for (const suffix of ['P02', 'P03', 'P04']) {
+      const res = await request(app)
+        .post('/api/invoices/save-and-finalize')
+        .set('Authorization', `Bearer ${empToken}`)
+        .send({
+          ...basePayload,
+          customInvoiceCode: suffix,
+          idempotencyKey: `fin-test-idemp-${suffix}`,
+          initialPayment: { paymentStatus: 'PAID', amount: 40000, paymentMethod: 'UPI', paymentDate: '2026-12-18' },
+        });
+      expect(res.status).toBe(201);
+      expect(res.body.data.invoiceNumber).toBe(`INV-VIS-876${suffix}`);
+      expect(res.body.data.paymentStatus).toBe('PAID');
+      expect(res.body.data.paidAmount).toBe(40000);
+
+      // Re-fetch persisted invoice (simulating details refresh)
+      const fetched = await request(app)
+        .get(`/api/invoices/${res.body.data.id}`)
+        .set('Authorization', `Bearer ${empToken}`);
+      expect(fetched.body.data.paymentStatus).toBe('PAID');
+      expect(fetched.body.data.documentStatus).toBe('ISSUED');
+    }
+
+    // PDF generation succeeds for the atomically issued invoice
+    const pdfRes = await request(app)
+      .get(`/api/invoices/${retryA.body.data.id}/pdf`)
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(pdfRes.status).toBe(200);
+    const pdfBin = await request(app).get(pdfRes.body.data.downloadPath);
+    expect(pdfBin.status).toBe(200);
+    expect(Buffer.from(pdfBin.body).subarray(0, 4).toString()).toBe('%PDF');
+  });
 });

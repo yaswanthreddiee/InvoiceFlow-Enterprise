@@ -83,21 +83,37 @@ export const CreateInvoicePage: React.FC = () => {
         onCustomerCreated={() => queryClient.invalidateQueries({ queryKey: ['customers'] })}
         onSaveDraft={async (payload) => {
           const saved = await invoiceService.saveDraft(payload, user!);
+          queryClient.setQueryData(['invoice', saved.id], saved);
           await queryClient.invalidateQueries({ queryKey: ['invoices'] });
-          showToast('Invoice draft saved', 'success');
+          showToast('Draft Saved Successfully', 'success');
           navigate(`/invoices/${saved.id}/edit`, { replace: true });
           return saved;
         }}
-        onFinalize={async (invoiceId, initialPayment?: InitialSettlementInput) => {
-          const issued = await invoiceService.finalizeInvoice(invoiceId, user!, initialPayment);
-          if (initialPayment && initialPayment.paymentStatus !== 'UNPAID' && initialPayment.amount > 0) {
-            await queryClient.invalidateQueries({ queryKey: ['payments'] });
-            await queryClient.invalidateQueries({ queryKey: ['customers'] });
-          }
-          await queryClient.invalidateQueries({ queryKey: ['invoices'] });
-          await queryClient.invalidateQueries({ queryKey: ['company'] });
-          showToast(`Issued invoice ${issued.invoiceNumber}`, 'success');
-          navigate(`/invoices/${issued.id}/preview`);
+        onSaveAndFinalize={async (payload) => {
+          const issued = await invoiceService.saveAndFinalize(payload, user!);
+          queryClient.setQueryData(['invoice', issued.id], issued);
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ['invoices'] }),
+            queryClient.invalidateQueries({ queryKey: ['payments'] }),
+            queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+            queryClient.invalidateQueries({ queryKey: ['reports'] }),
+            queryClient.invalidateQueries({ queryKey: ['company'] }),
+          ]);
+          showToast(`Invoice Issued Successfully (${issued.invoiceNumber})`, 'success');
+          navigate(`/invoices/${issued.id}/preview`, { replace: true });
+          return issued;
+        }}
+        onFinalize={async (invoiceId, initialPayment?: InitialSettlementInput, idempotencyKey?: string) => {
+          const issued = await invoiceService.finalizeInvoice(invoiceId, user!, initialPayment, idempotencyKey);
+          queryClient.setQueryData(['invoice', issued.id], issued);
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ['invoices'] }),
+            queryClient.invalidateQueries({ queryKey: ['payments'] }),
+            queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+            queryClient.invalidateQueries({ queryKey: ['company'] }),
+          ]);
+          showToast(`Invoice Issued Successfully (${issued.invoiceNumber})`, 'success');
+          navigate(`/invoices/${issued.id}/preview`, { replace: true });
         }}
       />
     </PageContainer>

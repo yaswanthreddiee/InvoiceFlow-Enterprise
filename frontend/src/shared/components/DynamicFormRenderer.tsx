@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Autocomplete,
@@ -7,6 +7,7 @@ import {
   Card,
   CardContent,
   Checkbox,
+  CircularProgress,
   Dialog,
   DialogContent,
   DialogTitle,
@@ -103,7 +104,32 @@ interface DynamicFormRendererProps {
     notes?: string;
     termsAndConditions?: string;
   }) => Promise<InvoiceRecord>;
-  onFinalize: (invoiceId: string, initialPayment?: InitialSettlementInput) => Promise<void>;
+  onFinalize: (invoiceId: string, initialPayment?: InitialSettlementInput, idempotencyKey?: string) => Promise<void>;
+  onSaveAndFinalize?: (payload: {
+    id?: string;
+    templateId: string;
+    customerId?: string | null;
+    customCustomer?: CustomCustomerInput | null;
+    saveAsCustomer?: boolean;
+    invoiceDate: string;
+    dueDate: string;
+    placeOfSupplyCode: string;
+    taxType?: TransactionTaxType;
+    targetInclusiveGrandTotal?: number | null;
+    isReverseCharge: boolean;
+    currencyCode: string;
+    exchangeRate: number;
+    invoiceDiscountType: DiscountType;
+    invoiceDiscountValue: number;
+    additionalCharges: number;
+    dynamicFieldValues: Record<string, unknown>;
+    items: LineItemInput[];
+    notes?: string;
+    termsAndConditions?: string;
+    customInvoiceCode?: string;
+    idempotencyKey?: string;
+    initialPayment?: InitialSettlementInput;
+  }) => Promise<InvoiceRecord>;
 }
 
 const CUSTOM_CUSTOMER_OPTION = '__CUSTOM__';
@@ -147,6 +173,7 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
   onCustomerCreated,
   onSaveDraft,
   onFinalize,
+  onSaveAndFinalize,
 }) => {
   const isTourOperator = template.code === 'TOUR_OPERATOR_GST_V1';
   const theme = useTheme();
@@ -254,6 +281,9 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formBannerError, setFormBannerError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [submittingMode, setSubmittingMode] = useState<'DRAFT' | 'FINAL' | null>(null);
+  const submittingRef = useRef(false);
+  const finalizationKeyRef = useRef<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [serverBreakdown, setServerBreakdown] = useState<InvoiceRecord['breakdown'] | null>(null);
   const [serverCalcError, setServerCalcError] = useState<string | null>(null);
@@ -673,7 +703,17 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
       : 0;
   const effectiveOutstanding = Math.max(0, resolvedGrandTotal - effectivePaidAmount);
 
+  const isAlreadyIssued = Boolean(
+    initialInvoice && initialInvoice.documentStatus !== 'DRAFT'
+  );
+
   const handleAction = async (mode: 'DRAFT' | 'FINAL') => {
+    if (submittingRef.current) return;
+    if (mode === 'FINAL' && isAlreadyIssued) {
+      setFormBannerError('This invoice has already been finalized and issued.');
+      return;
+    }
+
     setFormBannerError(null);
     if (!customerId) {
       setFormBannerError('Please select a customer or "+ Enter Custom Name".');
@@ -725,6 +765,14 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
     }
     if (
       mode === 'FINAL' &&
+      settlementStatus === 'PAID' &&
+      effectivePaidAmount < resolvedGrandTotal - 0.01
+    ) {
+      setFormBannerError('Full invoice amount must be recorded as received before marking Paid.');
+      return;
+    }
+    if (
+      mode === 'FINAL' &&
       settlementStatus === 'PARTIALLY_PAID' &&
       (!canRecordPayment || !canRecordPartialPayment)
     ) {
@@ -732,23 +780,56 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
       return;
     }
 
+    submittingRef.current = true;
+    setSaving(true);
+    setSubmittingMode(mode);
+
+    let keepLockedAfterSuccess = false;
     try {
-      setSaving(true);
-      const saved = await onSaveDraft(buildPayload());
-      if (mode === 'FINAL') {
-        await onFinalize(saved.id, {
-          paymentStatus: canRecordPayment ? settlementStatus : 'UNPAID',
-          amount: canRecordPayment ? effectivePaidAmount : 0,
-          paymentMethod: settlementMethod,
-          transactionReference: settlementReference.trim() || undefined,
-          paymentDate: invoiceDate,
-          ...(isTourOperator ? { customInvoiceCode } : {}),
-        });
+      const payload = buildPayload();
+      if (mode === 'DRAFT') {
+        await onSaveDraft(payload);
+        return;
       }
+
+      if (!finalizationKeyRef.current) {
+        finalizationKeyRef.current =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? `fin-${crypto.randomUUID()}`
+            : `fin-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      }
+      const idempotencyKey = finalizationKeyRef.current;
+
+      const initialPayment: InitialSettlementInput = {
+        paymentStatus: canRecordPayment ? settlementStatus : 'UNPAID',
+        amount: canRecordPayment ? effectivePaidAmount : 0,
+        paymentMethod: settlementMethod,
+        transactionReference: settlementReference.trim() || undefined,
+        paymentDate: invoiceDate,
+        ...(isTourOperator ? { customInvoiceCode } : {}),
+      };
+
+      if (onSaveAndFinalize) {
+        await onSaveAndFinalize({
+          ...payload,
+          ...(isTourOperator ? { customInvoiceCode } : {}),
+          idempotencyKey,
+          initialPayment,
+        });
+      } else {
+        const saved = await onSaveDraft(payload);
+        await onFinalize(saved.id, initialPayment, idempotencyKey);
+      }
+      keepLockedAfterSuccess = true;
+      finalizationKeyRef.current = null;
     } catch (err) {
       setFormBannerError(err instanceof Error ? err.message : 'Operation failed');
     } finally {
-      setSaving(false);
+      if (!keepLockedAfterSuccess) {
+        submittingRef.current = false;
+        setSaving(false);
+        setSubmittingMode(null);
+      }
     }
   };
 
@@ -2342,21 +2423,23 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
                 {!previewOnly && (
                   <>
                     <Button
+                      type="button"
                       variant="outlined"
-                      startIcon={<SaveOutlinedIcon />}
-                      disabled={saving}
+                      startIcon={saving && submittingMode === 'DRAFT' ? <CircularProgress size={16} /> : <SaveOutlinedIcon />}
+                      disabled={saving || isAlreadyIssued}
                       onClick={() => handleAction('DRAFT')}
                     >
-                      Save as Draft
+                      {saving && submittingMode === 'DRAFT' ? 'Saving Draft...' : 'Save as Draft'}
                     </Button>
                     <Button
+                      type="button"
                       variant="contained"
                       size="large"
-                      startIcon={<CheckCircleOutlineIcon />}
-                      disabled={saving}
+                      startIcon={saving && submittingMode === 'FINAL' ? <CircularProgress size={18} color="inherit" /> : <CheckCircleOutlineIcon />}
+                      disabled={saving || isAlreadyIssued}
                       onClick={() => handleAction('FINAL')}
                     >
-                      Finalize & Issue Invoice
+                      {saving && submittingMode === 'FINAL' ? 'Finalizing Invoice...' : 'Finalize & Issue Invoice'}
                     </Button>
                   </>
                 )}

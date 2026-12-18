@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Alert,
   Box,
@@ -69,6 +69,8 @@ export const InvoicePreviewPage: React.FC = () => {
   const [payRef, setPayRef] = useState('');
   const [payNotes, setPayNotes] = useState('');
   const [recordingPay, setRecordingPay] = useState(false);
+  const [finalizing, setFinalizing] = useState(false);
+  const finalizingRef = useRef(false);
 
   const canViewPayments = hasPermission('payments:read') || hasPermission('payments:history');
   const canRecordPay = hasPermission('payments:write');
@@ -184,13 +186,26 @@ export const InvoicePreviewPage: React.FC = () => {
   };
 
   const handleFinalize = async () => {
+    if (finalizingRef.current) return;
+    if (template.code === 'TOUR_OPERATOR_GST_V1') {
+      navigate(`/invoices/${invoice.id}/edit`);
+      return;
+    }
+    finalizingRef.current = true;
+    setFinalizing(true);
     try {
       const issued = await invoiceService.finalizeInvoice(invoice.id, user!);
-      await queryClient.invalidateQueries({ queryKey: ['invoice', id] });
-      await queryClient.invalidateQueries({ queryKey: ['invoices'] });
-      showToast(`Invoice finalized as ${issued.invoiceNumber}`, 'success');
+      queryClient.setQueryData(['invoice', issued.id], issued);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['invoices'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+      ]);
+      showToast(`Invoice Issued Successfully (${issued.invoiceNumber})`, 'success');
     } catch (err) {
       showToast(err instanceof ApiError ? err.message : 'Unable to finalize', 'error');
+    } finally {
+      finalizingRef.current = false;
+      setFinalizing(false);
     }
   };
 
@@ -301,8 +316,14 @@ export const InvoicePreviewPage: React.FC = () => {
                 </Button>
               )}
               {invoice.documentStatus === 'DRAFT' && hasPermission('invoices:finalize') && (
-                <Button size="small" variant="contained" startIcon={<CheckCircleOutlineIcon />} onClick={handleFinalize}>
-                  Finalize & Issue
+                <Button
+                  size="small"
+                  variant="contained"
+                  startIcon={<CheckCircleOutlineIcon />}
+                  disabled={finalizing}
+                  onClick={handleFinalize}
+                >
+                  {finalizing ? 'Finalizing Invoice...' : template.code === 'TOUR_OPERATOR_GST_V1' ? 'Complete & Finalize' : 'Finalize & Issue'}
                 </Button>
               )}
               {invoice.documentStatus === 'ISSUED' &&

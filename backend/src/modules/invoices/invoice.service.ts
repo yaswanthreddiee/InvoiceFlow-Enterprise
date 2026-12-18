@@ -18,6 +18,7 @@ import {
 import { INDIAN_STATES } from '../../constants/indianStates.js';
 import { dynamicFormService } from '../dynamic-forms/dynamicForm.service.js';
 import { notificationService } from '../notifications/notification.service.js';
+import { generateUniquePaymentNumber } from '../payments/payment.service.js';
 
 export interface CustomCustomerPayload {
   name: string;
@@ -241,6 +242,8 @@ function serializeInvoice(
     paidAmount: Number(inv.paidAmount),
     outstandingAmount: Number(inv.outstandingAmount),
     latestPaymentMethod: latestPayment?.paymentMethod,
+    latestPdfFileId: inv.latestPdfFileId ?? null,
+    pdfStatus: inv.latestPdfFileId ? 'READY' : 'NOT_GENERATED',
     notes: inv.notes ?? undefined,
     termsAndConditions: inv.termsAndConditions ?? undefined,
     cancelReason: inv.cancelReason ?? undefined,
@@ -669,15 +672,34 @@ export const invoiceService = {
       transactionReference?: string;
       paymentDate?: string;
     },
-    customInvoiceCode?: string
+    customInvoiceCode?: string,
+    idempotencyKey?: string
   ) {
     const prisma = await getPrisma();
+    const cleanIdempotencyKey = idempotencyKey?.trim() || undefined;
+
+    if (cleanIdempotencyKey) {
+      const existingByKey = await prisma.invoice.findUnique({
+        where: { finalizationIdempotencyKey: cleanIdempotencyKey },
+        select: { id: true, createdById: true, documentStatus: true },
+      });
+      if (existingByKey) {
+        if (!user.permissions.includes('invoices:read_all') && existingByKey.createdById !== user.id) {
+          throw new ForbiddenError('Cannot finalize another user invoice');
+        }
+        return this.getById(existingByKey.id, user);
+      }
+    }
+
     const draft = await prisma.invoice.findUnique({
       where: { id },
       include: { template: true, templateVersion: { include: { calculations: true } }, customer: true, items: true },
     });
     if (!draft) throw new NotFoundError('Invoice not found');
     if (draft.documentStatus !== 'DRAFT') {
+      if (cleanIdempotencyKey && draft.finalizationIdempotencyKey === cleanIdempotencyKey) {
+        return this.getById(draft.id, user);
+      }
       throw new ConflictError('Invoice is already finalized or cancelled', 'ALREADY_FINALIZED');
     }
     if (draft.invoiceNumber) {
@@ -790,9 +812,39 @@ export const invoiceService = {
       await ensureTourOperatorSequence(prisma);
     }
 
-    let assignedNumber: string;
+    let txResult: { invoiceNumber: string; alreadyFinalized?: boolean; existingInvoiceId?: string };
     try {
-      assignedNumber = await prisma.$transaction(async (tx) => {
+      txResult = await prisma.$transaction(async (tx) => {
+        if (cleanIdempotencyKey) {
+          const existingByKeyTx = await tx.invoice.findUnique({
+            where: { finalizationIdempotencyKey: cleanIdempotencyKey },
+            select: { id: true, invoiceNumber: true, createdById: true },
+          });
+          if (existingByKeyTx) {
+            if (!user.permissions.includes('invoices:read_all') && existingByKeyTx.createdById !== user.id) {
+              throw new ForbiddenError('Cannot finalize another user invoice');
+            }
+            return {
+              invoiceNumber: existingByKeyTx.invoiceNumber || '',
+              alreadyFinalized: true,
+              existingInvoiceId: existingByKeyTx.id,
+            };
+          }
+        }
+
+        const lockedRows = await tx.$queryRaw<
+          Array<{ id: string; document_status: string; invoice_number: string | null; finalization_idempotency_key: string | null }>
+        >`SELECT id, document_status, invoice_number, finalization_idempotency_key FROM invoices WHERE id = ${draft.id}::uuid FOR UPDATE`;
+
+        const locked = lockedRows[0];
+        if (!locked) throw new NotFoundError('Invoice not found');
+        if (locked.document_status !== 'DRAFT') {
+          if (cleanIdempotencyKey && locked.finalization_idempotency_key === cleanIdempotencyKey) {
+            return { invoiceNumber: locked.invoice_number || '', alreadyFinalized: true };
+          }
+          throw new ConflictError('Invoice is already finalized or cancelled', 'ALREADY_FINALIZED');
+        }
+
         type SeqRow = {
           id: string;
           prefix: string;
@@ -827,9 +879,19 @@ export const invoiceService = {
           formattedNumber = `${fixedPrefix}${normalizedCustomCode}`;
           const existingWithNumber = await tx.invoice.findUnique({
             where: { invoiceNumber: formattedNumber },
-            select: { id: true },
+            select: { id: true, finalizationIdempotencyKey: true, createdById: true },
           });
           if (existingWithNumber) {
+            if (cleanIdempotencyKey && existingWithNumber.finalizationIdempotencyKey === cleanIdempotencyKey) {
+              if (!user.permissions.includes('invoices:read_all') && existingWithNumber.createdById !== user.id) {
+                throw new ForbiddenError('Cannot finalize another user invoice');
+              }
+              return {
+                invoiceNumber: formattedNumber,
+                alreadyFinalized: true,
+                existingInvoiceId: existingWithNumber.id,
+              };
+            }
             throw new ConflictError(
               `Invoice number ${formattedNumber} already exists. Please choose a different 3-character Custom Invoice Code.`,
               'DUPLICATE_INVOICE_NUMBER'
@@ -858,16 +920,19 @@ export const invoiceService = {
           : dynamicRaw;
 
         const now = new Date();
-        let paid = Number(draft.paidAmount);
+        const existingConfirmed = await tx.payment.findMany({
+          where: { invoiceId: draft.id, status: 'COMPLETED' },
+          select: { amount: true },
+        });
+        let confirmedPaid = Math.round(existingConfirmed.reduce((s, p) => s + Number(p.amount), 0) * 100) / 100;
 
         if (initialPayment && initialPayment.paymentStatus !== 'UNPAID') {
           const paymentAmount =
             initialPayment.paymentStatus === 'PAID'
-              ? Math.max(0, Math.round((grand - paid) * 100) / 100)
+              ? Math.max(0, Math.round((grand - confirmedPaid) * 100) / 100)
               : Math.round(initialPayment.amount * 100) / 100;
           if (paymentAmount > 0) {
-            const payCount = await tx.payment.count();
-            const paymentNumber = `PAY/2026-27/${String(payCount + 1).padStart(4, '0')}`;
+            const paymentNumber = await generateUniquePaymentNumber(tx);
             await tx.payment.create({
               data: {
                 invoiceId: draft.id,
@@ -881,17 +946,27 @@ export const invoiceService = {
                 recordedById: user.id,
               },
             });
-            paid = Math.round((paid + paymentAmount) * 100) / 100;
           }
+          const updatedPayments = await tx.payment.findMany({
+            where: { invoiceId: draft.id, status: 'COMPLETED' },
+            select: { amount: true },
+          });
+          confirmedPaid = Math.round(updatedPayments.reduce((s, p) => s + Number(p.amount), 0) * 100) / 100;
         }
 
-        const outstanding = Math.max(0, Math.round((grand - paid) * 100) / 100);
-        const resolvedPaymentStatus = paid >= grand && grand > 0 ? 'PAID' : paid > 0 ? 'PARTIALLY_PAID' : 'UNPAID';
+        if (initialPayment?.paymentStatus === 'PAID' && (grand <= 0 || confirmedPaid < grand - 0.01)) {
+          throw new ValidationError('Confirmed payment records do not cover the full Grand Total.');
+        }
+
+        const outstanding = Math.max(0, Math.round((grand - confirmedPaid) * 100) / 100);
+        const resolvedPaymentStatus =
+          confirmedPaid >= grand - 0.01 && grand > 0 ? 'PAID' : confirmedPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID';
 
         await tx.invoice.update({
           where: { id: draft.id },
           data: {
             invoiceNumber: formattedNumber,
+            ...(cleanIdempotencyKey ? { finalizationIdempotencyKey: cleanIdempotencyKey } : {}),
             sequenceId: seq.id,
             documentStatus: 'ISSUED',
             paymentStatus: resolvedPaymentStatus,
@@ -905,7 +980,7 @@ export const invoiceService = {
             additionalCharges: Number(calc.breakdown.additionalCharges),
             roundingAdjustment: Number(calc.breakdown.roundingAdjustment),
             grandTotal: grand,
-            paidAmount: paid,
+            paidAmount: confirmedPaid,
             outstandingAmount: outstanding,
             dynamicFieldValues: nextDynamicValues as Prisma.InputJsonValue,
             finalizedAt: now,
@@ -955,17 +1030,31 @@ export const invoiceService = {
             action: 'INVOICE_FINALIZED',
             entityType: 'INVOICE',
             entityId: draft.id,
-            summary: `Finalized & issued invoice ${formattedNumber} (₹${calc.breakdown.grandTotal})`,
+            summary: `Finalized & issued invoice ${formattedNumber} (₹${calc.breakdown.grandTotal}, ${resolvedPaymentStatus})`,
             beforeState: { documentStatus: 'DRAFT' },
-            afterState: { documentStatus: 'ISSUED', invoiceNumber: formattedNumber, grandTotal: calc.breakdown.grandTotal },
+            afterState: {
+              documentStatus: 'ISSUED',
+              paymentStatus: resolvedPaymentStatus,
+              invoiceNumber: formattedNumber,
+              grandTotal: calc.breakdown.grandTotal,
+            },
           },
           tx
         );
 
-        return formattedNumber;
+        return { invoiceNumber: formattedNumber };
       });
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        if (cleanIdempotencyKey) {
+          const winner = await prisma.invoice.findUnique({
+            where: { finalizationIdempotencyKey: cleanIdempotencyKey },
+            select: { id: true, createdById: true },
+          });
+          if (winner && (user.permissions.includes('invoices:read_all') || winner.createdById === user.id)) {
+            return this.getById(winner.id, user);
+          }
+        }
         throw new ConflictError(
           `Invoice number ${TOUR_OPERATOR_FIXED_PREFIX}${normalizedCustomCode} already exists. Please choose a different 3-character Custom Invoice Code.`,
           'DUPLICATE_INVOICE_NUMBER'
@@ -974,14 +1063,79 @@ export const invoiceService = {
       throw err;
     }
 
-    await notificationService.emitToRoleCodes(['COMPANY_ADMIN', 'ACCOUNTS_MANAGER'], {
-      eventType: 'INVOICE_ISSUED',
-      title: 'Invoice Issued',
-      message: `${assignedNumber} issued for ${draftCustomer.name} (${draft.currencyCode} ${calc.breakdown.grandTotal}).`,
-      linkTo: `/invoices/${draft.id}/preview`,
-    });
+    if (!txResult.alreadyFinalized) {
+      await notificationService
+        .emitToRoleCodes(['COMPANY_ADMIN', 'ACCOUNTS_MANAGER'], {
+          eventType: 'INVOICE_ISSUED',
+          title: 'Invoice Issued',
+          message: `${txResult.invoiceNumber} issued for ${draftCustomer.name} (${draft.currencyCode} ${calc.breakdown.grandTotal}).`,
+          linkTo: `/invoices/${draft.id}/preview`,
+        })
+        .catch(() => {});
+    }
 
-    return this.getById(draft.id, user);
+    return this.getById(txResult.existingInvoiceId || draft.id, user);
+  },
+
+  async saveAndFinalize(
+    input: SaveInvoiceInput & {
+      customInvoiceCode?: string;
+      idempotencyKey?: string;
+      initialPayment?: {
+        paymentStatus: 'UNPAID' | 'PAID' | 'PARTIALLY_PAID';
+        amount: number;
+        paymentMethod: string;
+        transactionReference?: string;
+        paymentDate?: string;
+      };
+    },
+    user: AuthUserContext
+  ) {
+    const prisma = await getPrisma();
+    const cleanIdempotencyKey = input.idempotencyKey?.trim() || undefined;
+
+    if (cleanIdempotencyKey) {
+      const existingByKey = await prisma.invoice.findUnique({
+        where: { finalizationIdempotencyKey: cleanIdempotencyKey },
+        select: { id: true, createdById: true },
+      });
+      if (existingByKey) {
+        if (!user.permissions.includes('invoices:read_all') && existingByKey.createdById !== user.id) {
+          throw new ForbiddenError('Cannot finalize another user invoice');
+        }
+        return this.getById(existingByKey.id, user);
+      }
+    }
+
+    const tmpl = await prisma.template.findFirst({
+      where: { id: input.templateId, deletedAt: null },
+    });
+    if (!tmpl) throw new NotFoundError('Template not found');
+
+    const isTourOperator = tmpl.code === TOUR_OPERATOR_SEQUENCE_KEY;
+    if (isTourOperator && (!input.initialPayment || input.initialPayment.paymentStatus !== 'PAID')) {
+      throw new ValidationError(
+        'Tour Operator GST Tax Invoice requires confirmed full Paid settlement before finalization.'
+      );
+    }
+
+    const saved = await this.saveDraft(input, user);
+    const finalized = await this.finalize(
+      saved.id,
+      user,
+      input.initialPayment,
+      input.customInvoiceCode,
+      cleanIdempotencyKey
+    );
+
+    // Clean up any orphan unfinalized draft created by a losing concurrent idempotent request
+    if (!input.id && finalized.id !== saved.id) {
+      await prisma.invoice.deleteMany({
+        where: { id: saved.id, documentStatus: 'DRAFT', invoiceNumber: null },
+      }).catch(() => {});
+    }
+
+    return finalized;
   },
 
   async cancel(id: string, reason: string, user: AuthUserContext) {

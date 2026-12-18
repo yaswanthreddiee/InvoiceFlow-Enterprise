@@ -243,6 +243,61 @@ export const invoiceService = {
     return created;
   },
 
+  async saveAndFinalize(
+    payload: SaveInvoicePayload & {
+      customInvoiceCode?: string;
+      idempotencyKey?: string;
+      initialPayment?: {
+        paymentStatus: 'UNPAID' | 'PAID' | 'PARTIALLY_PAID';
+        amount: number;
+        paymentMethod: string;
+        transactionReference?: string;
+        paymentDate?: string;
+      };
+    },
+    actor: UserProfile
+  ): Promise<InvoiceRecord> {
+    if (!env.useMockApi) {
+      const res = await httpClient.post<{ data: InvoiceRecord }>(
+        '/invoices/save-and-finalize',
+        payload,
+        payload.idempotencyKey
+          ? { headers: { 'X-Idempotency-Key': payload.idempotencyKey } }
+          : undefined
+      );
+      return res.data.data;
+    }
+
+    const db = getMockDb();
+    if (payload.idempotencyKey) {
+      const dup = db.invoices.find(
+        (i) => (i.dynamicFieldValues as Record<string, unknown>)?._idempotencyKey === payload.idempotencyKey
+      );
+      if (dup && dup.documentStatus !== 'DRAFT') {
+        return dup;
+      }
+    }
+
+    const saved = await this.saveDraft(
+      {
+        ...payload,
+        dynamicFieldValues: {
+          ...payload.dynamicFieldValues,
+          ...(payload.idempotencyKey ? { _idempotencyKey: payload.idempotencyKey } : {}),
+        },
+      },
+      actor
+    );
+    return this.finalizeInvoice(saved.id, actor, {
+      paymentStatus: payload.initialPayment?.paymentStatus ?? 'UNPAID',
+      amount: payload.initialPayment?.amount ?? 0,
+      paymentMethod: payload.initialPayment?.paymentMethod ?? 'UPI',
+      transactionReference: payload.initialPayment?.transactionReference,
+      paymentDate: payload.initialPayment?.paymentDate,
+      customInvoiceCode: payload.customInvoiceCode,
+    });
+  },
+
   async finalizeInvoice(
     id: string,
     actor: UserProfile,
@@ -253,24 +308,35 @@ export const invoiceService = {
       transactionReference?: string;
       paymentDate?: string;
       customInvoiceCode?: string;
-    }
+    },
+    idempotencyKey?: string
   ): Promise<InvoiceRecord> {
     if (!env.useMockApi) {
-      const body = initialPayment
-        ? {
-            initialPayment: {
-              paymentStatus: initialPayment.paymentStatus,
-              amount: initialPayment.amount,
-              paymentMethod: initialPayment.paymentMethod,
-              transactionReference: initialPayment.transactionReference,
-              paymentDate: initialPayment.paymentDate,
-            },
-            ...(initialPayment.customInvoiceCode !== undefined
-              ? { customInvoiceCode: initialPayment.customInvoiceCode }
-              : {}),
-          }
-        : undefined;
-      const res = await httpClient.post<{ data: InvoiceRecord }>(`/invoices/${id}/finalize`, body);
+      const body =
+        initialPayment || idempotencyKey
+          ? {
+              ...(initialPayment
+                ? {
+                    initialPayment: {
+                      paymentStatus: initialPayment.paymentStatus,
+                      amount: initialPayment.amount,
+                      paymentMethod: initialPayment.paymentMethod,
+                      transactionReference: initialPayment.transactionReference,
+                      paymentDate: initialPayment.paymentDate,
+                    },
+                    ...(initialPayment.customInvoiceCode !== undefined
+                      ? { customInvoiceCode: initialPayment.customInvoiceCode }
+                      : {}),
+                  }
+                : {}),
+              ...(idempotencyKey ? { idempotencyKey } : {}),
+            }
+          : undefined;
+      const res = await httpClient.post<{ data: InvoiceRecord }>(
+        `/invoices/${id}/finalize`,
+        body,
+        idempotencyKey ? { headers: { 'X-Idempotency-Key': idempotencyKey } } : undefined
+      );
       return res.data.data;
     }
 
@@ -279,6 +345,12 @@ export const invoiceService = {
     if (idx === -1) throw new ApiError('Invoice not found', 404);
     const inv = db.invoices[idx];
     if (inv.documentStatus !== 'DRAFT') {
+      if (
+        idempotencyKey &&
+        (inv.dynamicFieldValues as Record<string, unknown>)?._idempotencyKey === idempotencyKey
+      ) {
+        return inv;
+      }
       throw new ApiError('Invoice is already finalized or cancelled', 409);
     }
 
@@ -331,8 +403,34 @@ export const invoiceService = {
         throw new ApiError('Full invoice amount must be recorded as received before marking Paid.', 422);
       }
       paidAmount = grand;
+      db.payments.unshift({
+        id: `pay-${Date.now()}`,
+        paymentNumber: `PAY/2026-27/${String(db.payments.length + 1).padStart(4, '0')}`,
+        invoiceId: inv.id,
+        invoiceNumber: assignedNumber,
+        customerName: inv.customerName,
+        paymentDate: initialPayment.paymentDate || inv.invoiceDate,
+        amount: grand,
+        paymentMethod: (initialPayment.paymentMethod || 'UPI') as InvoiceRecord['latestPaymentMethod'] & string,
+        transactionReference: initialPayment.transactionReference || '',
+        recordedByName: actor.name,
+        createdAt: now,
+      });
     } else if (initialPayment && initialPayment.paymentStatus === 'PARTIALLY_PAID' && initialPayment.amount > 0) {
       paidAmount = Math.min(grand, initialPayment.amount);
+      db.payments.unshift({
+        id: `pay-${Date.now()}`,
+        paymentNumber: `PAY/2026-27/${String(db.payments.length + 1).padStart(4, '0')}`,
+        invoiceId: inv.id,
+        invoiceNumber: assignedNumber,
+        customerName: inv.customerName,
+        paymentDate: initialPayment.paymentDate || inv.invoiceDate,
+        amount: paidAmount,
+        paymentMethod: (initialPayment.paymentMethod || 'UPI') as InvoiceRecord['latestPaymentMethod'] & string,
+        transactionReference: initialPayment.transactionReference || '',
+        recordedByName: actor.name,
+        createdAt: now,
+      });
     }
 
     const updated: InvoiceRecord = {
@@ -340,8 +438,12 @@ export const invoiceService = {
       invoiceNumber: assignedNumber,
       documentStatus: 'ISSUED',
       paidAmount,
-      paymentStatus: paidAmount >= grand && grand > 0 ? 'PAID' : paidAmount > 0 ? 'PARTIALLY_PAID' : 'UNPAID',
-      outstandingAmount: Math.max(0, grand - paidAmount),
+      paymentStatus: paidAmount >= grand - 0.01 && grand > 0 ? 'PAID' : paidAmount > 0 ? 'PARTIALLY_PAID' : 'UNPAID',
+      outstandingAmount: Math.max(0, Math.round((grand - paidAmount) * 100) / 100),
+      latestPaymentMethod:
+        paidAmount > 0 && initialPayment?.paymentMethod
+          ? (initialPayment.paymentMethod as InvoiceRecord['latestPaymentMethod'])
+          : inv.latestPaymentMethod,
       finalizedAt: now,
       issuedAt: now,
       updatedAt: now,

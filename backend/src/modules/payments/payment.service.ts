@@ -1,8 +1,20 @@
+import type { Prisma } from '@prisma/client';
 import { getPrisma } from '../../db/prisma.js';
 import type { AuthUserContext } from '../../middleware/auth.js';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../shared/errors.js';
 import { auditService } from '../audit/audit.service.js';
 import { notificationService } from '../notifications/notification.service.js';
+
+export async function generateUniquePaymentNumber(tx: Prisma.TransactionClient): Promise<string> {
+  const count = await tx.payment.count();
+  let seq = count + 1;
+  let candidate = `PAY/2026-27/${String(seq).padStart(4, '0')}`;
+  while (await tx.payment.findUnique({ where: { paymentNumber: candidate }, select: { id: true } })) {
+    seq += 1;
+    candidate = `PAY/2026-27/${String(seq).padStart(4, '0')}`;
+  }
+  return candidate;
+}
 
 function resolvePaymentCustomerName(invoice: {
   customer: { name: string } | null;
@@ -132,8 +144,7 @@ export const paymentService = {
         }
       }
 
-      const count = await tx.payment.count();
-      const paymentNumber = `PAY/2026-27/${String(count + 1).padStart(4, '0')}`;
+      const paymentNumber = await generateUniquePaymentNumber(tx);
 
       const rec = await tx.payment.create({
         data: {

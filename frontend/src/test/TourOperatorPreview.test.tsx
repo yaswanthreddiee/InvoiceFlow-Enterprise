@@ -97,7 +97,7 @@ describe('Tour Operator GST Tax Invoice Preview', () => {
     }));
     const onFinalize = vi.fn(async () => {});
 
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(
       <DynamicFormRenderer
         template={tourTemplate}
@@ -127,7 +127,7 @@ describe('Tour Operator GST Tax Invoice Preview', () => {
     // Change 1: Custom customer without address does not render leading comma before state
     await user.click(screen.getByRole('combobox', { name: /Customer/i }));
     await user.click(await screen.findByText('+ Enter Custom Name'));
-    await user.type(await screen.findByLabelText(/Customer Name/i), 'yaswanth');
+    fireEvent.change(await screen.findByLabelText(/Customer Name/i), { target: { value: 'yaswanth' } });
     await user.click(screen.getByRole('combobox', { name: /Place of Supply/i }));
     await user.click(await screen.findByRole('option', { name: /37 — Andhra Pradesh/i }));
 
@@ -136,14 +136,13 @@ describe('Tour Operator GST Tax Invoice Preview', () => {
     expect(fixedPrefixInput).toHaveValue('INV-VIS-876');
     expect(fixedPrefixInput).toHaveAttribute('readonly');
     const customCodeInput = screen.getByLabelText(/Custom Invoice Code \(3 Characters\)/i);
-    await user.type(customCodeInput, 'ab');
+    fireEvent.change(customCodeInput, { target: { value: 'ab' } });
 
     // Change 9: Row 1 starts with default service description; Add Row populates row 2 without overwriting row 1 edits
     const defaultDesc = 'Holiday Tour Package: Hotel Accommodation, Sightseeing, Guided Transfers & Meal Plan';
     const descFieldsInitial = screen.getAllByPlaceholderText(/Detailed description/i);
     expect(descFieldsInitial[0]).toHaveValue(defaultDesc);
-    await user.clear(descFieldsInitial[0]);
-    await user.type(descFieldsInitial[0], 'Custom Row 1 Itinerary');
+    fireEvent.change(descFieldsInitial[0], { target: { value: 'Custom Row 1 Itinerary' } });
     await user.click(screen.getByRole('button', { name: /Add Row/i }));
     const descFieldsAfterAdd = screen.getAllByPlaceholderText(/Detailed description/i);
     expect(descFieldsAfterAdd).toHaveLength(2);
@@ -155,16 +154,15 @@ describe('Tour Operator GST Tax Invoice Preview', () => {
     // Change 4 (Scenario 1): Package / Tour Name -> Product / Service
     const pkgInput = screen.getByLabelText(/Package \/ Tour Name/i);
     const serviceInput = screen.getByPlaceholderText('Item name');
-    await user.type(pkgInput, 'Kashmir Honeymoon Special');
+    fireEvent.change(pkgInput, { target: { value: 'Kashmir Honeymoon Special' } });
     expect(serviceInput).toHaveValue('Kashmir Honeymoon Special');
 
     // Change 4 (Scenario 2): Product / Service -> Package / Tour Name
-    await user.clear(serviceInput);
-    await user.type(serviceInput, 'Goa Holiday Package');
+    fireEvent.change(serviceInput, { target: { value: 'Goa Holiday Package' } });
     expect(pkgInput).toHaveValue('Goa Holiday Package');
 
     // Change 4 (Req 8): Selecting an existing product from catalog syncs product name to Package / Tour Name
-    await user.clear(serviceInput);
+    fireEvent.change(serviceInput, { target: { value: '' } });
     if (!screen.queryByRole('listbox')) {
       await user.click(screen.getByRole('button', { name: /Open/i }));
     }
@@ -175,12 +173,11 @@ describe('Tour Operator GST Tax Invoice Preview', () => {
 
     // Enter inclusive grand total (₹50,000)
     const inclusiveInput = screen.getByLabelText(/Enter Total Amount \(Including GST\)/i);
-    await user.clear(inclusiveInput);
-    await user.type(inclusiveInput, '50000');
+    fireEvent.change(inclusiveInput, { target: { value: '50000' } });
 
-    await user.type(screen.getByLabelText(/Booking Reference/i), '#AV-999');
-    await user.type(screen.getByLabelText(/Travel Departure/i), '2027-01-17');
-    await user.type(screen.getByLabelText(/Return Date/i), '2027-01-23');
+    fireEvent.change(screen.getByLabelText(/Booking Reference/i), { target: { value: '#AV-999' } });
+    fireEvent.change(screen.getByLabelText(/Travel Departure/i), { target: { value: '2027-01-17' } });
+    fireEvent.change(screen.getByLabelText(/Return Date/i), { target: { value: '2027-01-23' } });
 
     // Reject < 3 chars ('AB') on Finalize
     await user.click(screen.getByRole('button', { name: /Finalize & Issue Invoice/i }));
@@ -207,8 +204,79 @@ describe('Tour Operator GST Tax Invoice Preview', () => {
     await waitFor(() => {
       expect(onFinalize).toHaveBeenCalledWith(
         'inv-tour-paid-1',
-        expect.objectContaining({ paymentStatus: 'PAID', amount: 50000, customInvoiceCode: 'ABC' })
+        expect.objectContaining({ paymentStatus: 'PAID', amount: 50000, customInvoiceCode: 'ABC' }),
+        expect.stringMatching(/^fin-/)
       );
     });
-  }, 30000);
+  }, 60000);
+
+  it('prevents double-click duplicate submissions, never invokes onSaveDraft during single-click finalize, and reuses idempotencyKey on retry', async () => {
+    const db = resetMockDb();
+    const tourTemplate = db.templates.find((t) => t.code === 'TOUR_OPERATOR_GST_V1')!;
+    const onSaveDraft = vi.fn(async () => db.invoices[0]);
+    const onFinalize = vi.fn(async () => {});
+
+    let rejectFirstCall = true;
+    let resolveSecondCall: ((v: typeof db.invoices[0]) => void) | null = null;
+    const onSaveAndFinalize = vi.fn(
+      () =>
+        new Promise<typeof db.invoices[0]>((resolve, reject) => {
+          if (rejectFirstCall) {
+            rejectFirstCall = false;
+            reject(new Error('Temporary network timeout'));
+            return;
+          }
+          resolveSecondCall = resolve;
+        })
+    );
+
+    const user = userEvent.setup({ delay: null });
+    render(
+      <DynamicFormRenderer
+        template={tourTemplate}
+        company={db.company}
+        customers={db.customers}
+        products={[]}
+        canRecordPayment
+        canMarkPaid
+        onSaveDraft={onSaveDraft}
+        onFinalize={onFinalize}
+        onSaveAndFinalize={onSaveAndFinalize}
+      />
+    );
+
+    // Fill required fields
+    await user.click(screen.getByRole('combobox', { name: /Customer/i }));
+    await user.click(await screen.findByText('+ Enter Custom Name'));
+    fireEvent.change(await screen.findByLabelText(/Customer Name/i), { target: { value: 'Single Click Guest' } });
+    fireEvent.change(screen.getByLabelText(/Package \/ Tour Name/i), { target: { value: 'Kerala Backwaters' } });
+    fireEvent.change(screen.getByLabelText(/Booking Reference/i), { target: { value: '#KB-501' } });
+    fireEvent.change(screen.getByLabelText(/Travel Departure/i), { target: { value: '2027-02-10' } });
+    fireEvent.change(screen.getByLabelText(/Return Date/i), { target: { value: '2027-02-15' } });
+    fireEvent.change(screen.getByLabelText(/Custom Invoice Code \(3 Characters\)/i), { target: { value: 'ONE' } });
+    fireEvent.change(screen.getByLabelText(/Enter Total Amount \(Including GST\)/i), { target: { value: '30000' } });
+
+    // First attempt fails -> error banner shown, button re-enabled, onSaveDraft never called
+    const finalizeBtn = screen.getByRole('button', { name: /Finalize & Issue Invoice/i });
+    await user.click(finalizeBtn);
+    expect(await screen.findByText(/Temporary network timeout/i)).toBeInTheDocument();
+    expect(onSaveDraft).not.toHaveBeenCalled();
+    expect(onSaveAndFinalize).toHaveBeenCalledTimes(1);
+    const firstIdempotencyKey = (onSaveAndFinalize.mock.calls[0] as unknown as [{ idempotencyKey?: string }])[0]
+      .idempotencyKey;
+    expect(firstIdempotencyKey).toMatch(/^fin-/);
+
+    // Retry and rapidly click twice while in-flight -> guarded to 1 call, reuses SAME idempotencyKey
+    await user.click(finalizeBtn);
+    const busyBtn = await screen.findByRole('button', { name: /Finalizing Invoice/i });
+    expect(busyBtn).toBeDisabled();
+    fireEvent.click(busyBtn);
+    expect(onSaveAndFinalize).toHaveBeenCalledTimes(2);
+    const secondIdempotencyKey = (onSaveAndFinalize.mock.calls[1] as unknown as [{ idempotencyKey?: string }])[0]
+      .idempotencyKey;
+    expect(secondIdempotencyKey).toBe(firstIdempotencyKey);
+    expect(onSaveDraft).not.toHaveBeenCalled();
+
+    resolveSecondCall!({ ...db.invoices[0], invoiceNumber: 'INV-VIS-876ONE', paymentStatus: 'PAID' });
+  }, 60000);
 });

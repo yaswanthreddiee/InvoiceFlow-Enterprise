@@ -568,7 +568,7 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
                       <Typography variant="caption" fontWeight={700} sx={{ color: '#065F46' }} display="block">
                         Payment Reconciliation:
                       </Typography>
-                      {reconChannel && (
+                      {reconChannel && paymentStatus !== 'UNPAID' && (
                         <Typography variant="caption" display="block" sx={{ color: '#064E3B' }}>
                           Channel: <strong>{reconChannel}</strong>
                         </Typography>

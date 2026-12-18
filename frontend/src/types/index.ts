@@ -454,6 +454,8 @@ export interface InvoiceRecord {
   paidAmount: number;
   outstandingAmount: number;
   latestPaymentMethod?: PaymentMethod;
+  latestPdfFileId?: string | null;
+  pdfStatus?: 'READY' | 'NOT_GENERATED';
   notes?: string;
   termsAndConditions?: string;
   cancelReason?: string;

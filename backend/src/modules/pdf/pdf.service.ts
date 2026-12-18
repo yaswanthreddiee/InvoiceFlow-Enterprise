@@ -92,9 +92,7 @@ async function getBrowser(): Promise<Browser> {
         args: [
           '--no-sandbox',
           '--disable-setuid-sandbox',
-          '--disable-dev-shm-usage',
-          '--disable-gpu',
-          '--font-render-hinting=none',
+          ...(process.platform === 'linux' ? ['--disable-dev-shm-usage'] : []),
         ],
       })
       .then((browser) => {
@@ -520,7 +518,7 @@ export const pdfService = {
         ${isAccentPayment ? `
           <div style="border-top:1px solid #a7f3d0;margin-top:8px;padding-top:6px">
             <div style="font-weight:700;color:#065f46;font-size:10px">Payment Reconciliation:</div>
-            ${reconChannel ? `<div class="kv-line">Channel: <strong>${escapeHtml(reconChannel)}</strong></div>` : ''}
+            ${reconChannel && inv.paymentStatus !== 'UNPAID' ? `<div class="kv-line">Channel: <strong>${escapeHtml(reconChannel)}</strong></div>` : ''}
             <div style="font-weight:800;color:${inv.paymentStatus === 'PAID' ? '#047857' : '#b45309'};margin-top:3px">Status: ${escapeHtml(inv.paymentStatus.replace('_', ' '))}${inv.paymentStatus === 'PAID' ? ' ✓' : ''}</div>
           </div>
         ` : ''}
