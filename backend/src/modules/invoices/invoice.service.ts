@@ -9,7 +9,12 @@ import {
   type RawLineItemInput,
   type TransactionTaxType,
 } from '../calculations/calculation.service.js';
-import { companyService } from '../company/company.service.js';
+import {
+  companyService,
+  ensureTourOperatorSequence,
+  TOUR_OPERATOR_FIXED_PREFIX,
+  TOUR_OPERATOR_SEQUENCE_KEY,
+} from '../company/company.service.js';
 import { INDIAN_STATES } from '../../constants/indianStates.js';
 import { dynamicFormService } from '../dynamic-forms/dynamicForm.service.js';
 import { notificationService } from '../notifications/notification.service.js';
@@ -87,6 +92,41 @@ function resolveInvoiceCustomer(inv: {
   };
 }
 
+export function formatAddressParts(
+  addr: unknown,
+  stateName: unknown,
+  pinCode: unknown,
+  city?: unknown
+): string {
+  const clean = (v: unknown) =>
+    String(v ?? '')
+      .trim()
+      .replace(/^[\s,\-]+|[\s,\-]+$/g, '')
+      .trim();
+
+  const rawBase = clean(addr);
+  const parts = rawBase
+    .split(',')
+    .map((p) => clean(p))
+    .filter(Boolean);
+
+  const cityStr = clean(city);
+  if (cityStr && !parts.some((p) => p.toLowerCase() === cityStr.toLowerCase())) {
+    parts.push(cityStr);
+  }
+
+  const stateStr = clean(stateName);
+  if (stateStr && !parts.some((p) => p.toLowerCase().includes(stateStr.toLowerCase()))) {
+    parts.push(stateStr);
+  }
+
+  const baseLine = parts.join(', ');
+  const zip = clean(pinCode);
+  if (!zip) return baseLine;
+  if (!baseLine) return zip;
+  return baseLine.includes(zip) ? baseLine : `${baseLine} - ${zip}`;
+}
+
 function serializeInvoice(
   inv: Prisma.InvoiceGetPayload<{
     include: {
@@ -109,15 +149,12 @@ function serializeInvoice(
   const completedPayments = (inv.payments ?? []).filter((p) => p.status === 'COMPLETED');
   const latestPayment = completedPayments[0];
 
-  const formatAddr = (addr: unknown, st: unknown, pin: unknown) => {
-    const base = String(addr || '').trim();
-    const state = String(st || '').trim();
-    const zip = String(pin || '').trim();
-    const withState = state && base && !base.toLowerCase().includes(state.toLowerCase()) ? `${base}, ${state}` : base || state;
-    return zip && withState && !withState.includes(zip) ? `${withState} - ${zip}` : withState;
-  };
-
-  const customerAddress = formatAddr(resolved.billingAddress, resolved.stateName, resolved.pinCode);
+  const customerAddress = formatAddressParts(
+    resolved.billingAddress,
+    resolved.stateName,
+    resolved.pinCode,
+    (resolved.customCustomer as { city?: string } | null)?.city
+  );
 
   return {
     id: inv.id,
@@ -584,7 +621,18 @@ export const invoiceService = {
     return this.getById(savedId, user);
   },
 
-  async finalize(id: string, user: AuthUserContext) {
+  async finalize(
+    id: string,
+    user: AuthUserContext,
+    initialPayment?: {
+      paymentStatus: 'UNPAID' | 'PAID' | 'PARTIALLY_PAID';
+      amount: number;
+      paymentMethod: string;
+      transactionReference?: string;
+      paymentDate?: string;
+    },
+    customInvoiceCode?: string
+  ) {
     const prisma = await getPrisma();
     const draft = await prisma.invoice.findUnique({
       where: { id },
@@ -593,6 +641,9 @@ export const invoiceService = {
     if (!draft) throw new NotFoundError('Invoice not found');
     if (draft.documentStatus !== 'DRAFT') {
       throw new ConflictError('Invoice is already finalized or cancelled', 'ALREADY_FINALIZED');
+    }
+    if (draft.invoiceNumber) {
+      throw new ConflictError('Existing finalized invoice number cannot be overwritten', 'IMMUTABLE_INVOICE_NUMBER');
     }
     if (!user.permissions.includes('invoices:read_all') && draft.createdById !== user.id) {
       throw new ForbiddenError('Cannot finalize another user invoice');
@@ -615,6 +666,18 @@ export const invoiceService = {
 
     const dynamicRaw = (draft.dynamicFieldValues as Record<string, unknown>) || {};
     const draftCustomer = resolveInvoiceCustomer(draft);
+
+    const isTourOperator = draft.template.code === TOUR_OPERATOR_SEQUENCE_KEY;
+    let normalizedCustomCode = '';
+    if (isTourOperator) {
+      const rawCode = customInvoiceCode ?? dynamicRaw.__customInvoiceCode;
+      normalizedCustomCode = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+      if (!/^[A-Z0-9]{3}$/.test(normalizedCustomCode)) {
+        throw new ValidationError(
+          'Custom Invoice Code (3 Characters) is required and must be exactly 3 characters (A-Z, 0-9).'
+        );
+      }
+    }
 
     // Recompute authoritative backend totals before locking snapshot
     const calc = calculationService.calculate({
@@ -650,106 +713,228 @@ export const invoiceService = {
       customCalculations: draft.templateVersion.calculations,
     });
 
-    const assignedNumber = await prisma.$transaction(async (tx) => {
-      // Concurrency-safe row lock on invoice_sequences
-      const seqRows = await tx.$queryRaw<
-        Array<{
+    const grand = Number(calc.breakdown.grandTotal);
+    const isAdmin = user.roleCode === 'COMPANY_ADMIN';
+
+    if (initialPayment && initialPayment.paymentStatus !== 'UNPAID') {
+      if (
+        draft.template.code === TOUR_OPERATOR_SEQUENCE_KEY &&
+        initialPayment.paymentStatus !== 'PAID'
+      ) {
+        throw new ValidationError('Tour Operator GST Tax Invoice only supports full Paid settlement.');
+      }
+      if (!isAdmin && !user.permissions.includes('payments:write')) {
+        throw new ForbiddenError('Missing required permission: payments:write');
+      }
+      if (initialPayment.paymentStatus === 'PAID') {
+        if (!isAdmin && !user.permissions.includes('payments:mark_paid')) {
+          throw new ForbiddenError('Missing required permission: payments:mark_paid');
+        }
+        if (grand <= 0) {
+          throw new ValidationError('Invoice Grand Total must be greater than zero before marking Paid.');
+        }
+        if (!Number.isFinite(initialPayment.amount) || initialPayment.amount < grand - 0.01) {
+          throw new ValidationError(
+            'Full invoice amount must be recorded as received before marking the invoice Paid.'
+          );
+        }
+      } else if (initialPayment.paymentStatus === 'PARTIALLY_PAID') {
+        if (!isAdmin && !user.permissions.includes('payments:partial')) {
+          throw new ForbiddenError('Missing required permission: payments:partial');
+        }
+        if (!Number.isFinite(initialPayment.amount) || initialPayment.amount <= 0 || initialPayment.amount >= grand) {
+          throw new ValidationError('Partial payment amount must be greater than zero and less than Grand Total.');
+        }
+      }
+    }
+
+    if (isTourOperator) {
+      await ensureTourOperatorSequence(prisma);
+    }
+
+    let assignedNumber: string;
+    try {
+      assignedNumber = await prisma.$transaction(async (tx) => {
+        type SeqRow = {
           id: string;
           prefix: string;
           suffix: string;
           financial_year: string;
           next_number: number;
           digit_count: number;
-        }>
-      >`SELECT id, prefix, suffix, financial_year, next_number, digit_count FROM invoice_sequences WHERE sequence_key = 'DEFAULT' AND is_active = true FOR UPDATE`;
+        };
 
-      const seq = seqRows[0];
-      if (!seq) throw new ConflictError('Active invoice sequence not configured');
+        // Prefer template-specific sequence when configured (e.g. TOUR_OPERATOR_GST_V1), else DEFAULT
+        let seqRows = await tx.$queryRaw<SeqRow[]>`
+          SELECT id, prefix, suffix, financial_year, next_number, digit_count
+          FROM invoice_sequences
+          WHERE sequence_key = ${draft.template.code} AND is_active = true
+          FOR UPDATE
+        `;
+        if (!seqRows[0]) {
+          seqRows = await tx.$queryRaw<SeqRow[]>`
+            SELECT id, prefix, suffix, financial_year, next_number, digit_count
+            FROM invoice_sequences
+            WHERE sequence_key = 'DEFAULT' AND is_active = true
+            FOR UPDATE
+          `;
+        }
 
-      const seqStr = String(seq.next_number).padStart(seq.digit_count, '0');
-      const formattedNumber = `${seq.prefix}${seq.financial_year}/${seqStr}${seq.suffix}`;
+        const seq = seqRows[0];
+        if (!seq) throw new ConflictError('Active invoice sequence not configured');
 
-      await tx.$executeRaw`UPDATE invoice_sequences SET next_number = ${seq.next_number + 1} WHERE id = ${seq.id}::uuid`;
+        let formattedNumber = '';
+        if (isTourOperator) {
+          const fixedPrefix = TOUR_OPERATOR_FIXED_PREFIX;
+          formattedNumber = `${fixedPrefix}${normalizedCustomCode}`;
+          const existingWithNumber = await tx.invoice.findUnique({
+            where: { invoiceNumber: formattedNumber },
+            select: { id: true },
+          });
+          if (existingWithNumber) {
+            throw new ConflictError(
+              `Invoice number ${formattedNumber} already exists. Please choose a different 3-character Custom Invoice Code.`,
+              'DUPLICATE_INVOICE_NUMBER'
+            );
+          }
+        } else {
+          const formatSeq = (num: number) => {
+            const seqStr = seq.digit_count > 1 ? String(num).padStart(seq.digit_count, '0') : String(num);
+            return seq.financial_year
+              ? `${seq.prefix}${seq.financial_year}/${seqStr}${seq.suffix}`
+              : `${seq.prefix}${seqStr}${seq.suffix}`;
+          };
 
-      const now = new Date();
-      const grand = Number(calc.breakdown.grandTotal);
-      const paid = Number(draft.paidAmount);
-      const outstanding = Math.max(0, grand - paid);
+          let candidateNum = seq.next_number;
+          formattedNumber = formatSeq(candidateNum);
+          while (await tx.invoice.findUnique({ where: { invoiceNumber: formattedNumber }, select: { id: true } })) {
+            candidateNum += 1;
+            formattedNumber = formatSeq(candidateNum);
+          }
 
-      await tx.invoice.update({
-        where: { id: draft.id },
-        data: {
-          invoiceNumber: formattedNumber,
-          sequenceId: seq.id,
-          documentStatus: 'ISSUED',
-          paymentStatus: paid >= grand ? 'PAID' : paid > 0 ? 'PARTIALLY_PAID' : 'UNPAID',
-          subtotalAmount: Number(calc.breakdown.subtotalAmount),
-          discountAmount: Number(calc.breakdown.discountAmount),
-          taxableAmount: Number(calc.breakdown.taxableAmount),
-          cgstAmount: Number(calc.breakdown.cgstAmount),
-          sgstAmount: Number(calc.breakdown.sgstAmount),
-          igstAmount: Number(calc.breakdown.igstAmount),
-          utgstAmount: Number(calc.breakdown.utgstAmount),
-          additionalCharges: Number(calc.breakdown.additionalCharges),
-          roundingAdjustment: Number(calc.breakdown.roundingAdjustment),
-          grandTotal: grand,
-          outstandingAmount: outstanding,
-          finalizedAt: now,
-          issuedAt: now,
-        },
+          await tx.$executeRaw`UPDATE invoice_sequences SET next_number = ${candidateNum + 1} WHERE id = ${seq.id}::uuid`;
+        }
+
+        const nextDynamicValues = isTourOperator
+          ? { ...dynamicRaw, __customInvoiceCode: normalizedCustomCode }
+          : dynamicRaw;
+
+        const now = new Date();
+        let paid = Number(draft.paidAmount);
+
+        if (initialPayment && initialPayment.paymentStatus !== 'UNPAID') {
+          const paymentAmount =
+            initialPayment.paymentStatus === 'PAID'
+              ? Math.max(0, Math.round((grand - paid) * 100) / 100)
+              : Math.round(initialPayment.amount * 100) / 100;
+          if (paymentAmount > 0) {
+            const payCount = await tx.payment.count();
+            const paymentNumber = `PAY/2026-27/${String(payCount + 1).padStart(4, '0')}`;
+            await tx.payment.create({
+              data: {
+                invoiceId: draft.id,
+                paymentNumber,
+                paymentDate: new Date(initialPayment.paymentDate || draft.invoiceDate),
+                amount: paymentAmount,
+                paymentMethod: initialPayment.paymentMethod || 'UPI',
+                transactionReference: initialPayment.transactionReference?.trim() || null,
+                notes: 'Recorded at invoice issuance',
+                status: 'COMPLETED',
+                recordedById: user.id,
+              },
+            });
+            paid = Math.round((paid + paymentAmount) * 100) / 100;
+          }
+        }
+
+        const outstanding = Math.max(0, Math.round((grand - paid) * 100) / 100);
+        const resolvedPaymentStatus = paid >= grand && grand > 0 ? 'PAID' : paid > 0 ? 'PARTIALLY_PAID' : 'UNPAID';
+
+        await tx.invoice.update({
+          where: { id: draft.id },
+          data: {
+            invoiceNumber: formattedNumber,
+            sequenceId: seq.id,
+            documentStatus: 'ISSUED',
+            paymentStatus: resolvedPaymentStatus,
+            subtotalAmount: Number(calc.breakdown.subtotalAmount),
+            discountAmount: Number(calc.breakdown.discountAmount),
+            taxableAmount: Number(calc.breakdown.taxableAmount),
+            cgstAmount: Number(calc.breakdown.cgstAmount),
+            sgstAmount: Number(calc.breakdown.sgstAmount),
+            igstAmount: Number(calc.breakdown.igstAmount),
+            utgstAmount: Number(calc.breakdown.utgstAmount),
+            additionalCharges: Number(calc.breakdown.additionalCharges),
+            roundingAdjustment: Number(calc.breakdown.roundingAdjustment),
+            grandTotal: grand,
+            paidAmount: paid,
+            outstandingAmount: outstanding,
+            dynamicFieldValues: nextDynamicValues as Prisma.InputJsonValue,
+            finalizedAt: now,
+            issuedAt: now,
+          },
+        });
+
+        await tx.invoiceSnapshot.create({
+          data: {
+            invoiceId: draft.id,
+            snapshotVersion: 1,
+            companySnapshot: company as unknown as Prisma.InputJsonValue,
+            customerSnapshot: {
+              id: draftCustomer.id,
+              customerCode: draftCustomer.customerCode || 'WALKIN',
+              name: draftCustomer.name,
+              email: draftCustomer.email,
+              mobileNumber: draftCustomer.mobileNumber,
+              gstin: draftCustomer.gstin,
+              pan: draftCustomer.pan,
+              billingAddress: draftCustomer.billingAddress,
+              shippingAddress: draftCustomer.shippingAddress,
+              stateCode: draftCustomer.stateCode,
+              stateName: draftCustomer.stateName,
+              pinCode: draftCustomer.pinCode,
+            } as Prisma.InputJsonValue,
+            templateVersionSnapshot: {
+              id: draft.templateVersion.id,
+              versionNumber: draft.templateVersion.versionNumber,
+              paperSize: draft.template.paperSize,
+              accentColor: draft.template.accentColor,
+              supportsGst: draft.template.supportsGst,
+              layoutConfig: draft.templateVersion.layoutConfig,
+            } as Prisma.InputJsonValue,
+            calculationBreakdown: calc.breakdown as unknown as Prisma.InputJsonValue,
+            renderedPayload: {
+              dynamicFieldValues: nextDynamicValues,
+              items: calc.items,
+            } as unknown as Prisma.InputJsonValue,
+            amountInWords: calc.breakdown.amountInWords,
+          },
+        });
+
+        await auditService.record(
+          {
+            actorUserId: user.id,
+            action: 'INVOICE_FINALIZED',
+            entityType: 'INVOICE',
+            entityId: draft.id,
+            summary: `Finalized & issued invoice ${formattedNumber} (₹${calc.breakdown.grandTotal})`,
+            beforeState: { documentStatus: 'DRAFT' },
+            afterState: { documentStatus: 'ISSUED', invoiceNumber: formattedNumber, grandTotal: calc.breakdown.grandTotal },
+          },
+          tx
+        );
+
+        return formattedNumber;
       });
-
-      await tx.invoiceSnapshot.create({
-        data: {
-          invoiceId: draft.id,
-          snapshotVersion: 1,
-          companySnapshot: company as unknown as Prisma.InputJsonValue,
-          customerSnapshot: {
-            id: draftCustomer.id,
-            customerCode: draftCustomer.customerCode || 'WALKIN',
-            name: draftCustomer.name,
-            email: draftCustomer.email,
-            mobileNumber: draftCustomer.mobileNumber,
-            gstin: draftCustomer.gstin,
-            pan: draftCustomer.pan,
-            billingAddress: draftCustomer.billingAddress,
-            shippingAddress: draftCustomer.shippingAddress,
-            stateCode: draftCustomer.stateCode,
-            stateName: draftCustomer.stateName,
-            pinCode: draftCustomer.pinCode,
-          } as Prisma.InputJsonValue,
-          templateVersionSnapshot: {
-            id: draft.templateVersion.id,
-            versionNumber: draft.templateVersion.versionNumber,
-            paperSize: draft.template.paperSize,
-            accentColor: draft.template.accentColor,
-            supportsGst: draft.template.supportsGst,
-            layoutConfig: draft.templateVersion.layoutConfig,
-          } as Prisma.InputJsonValue,
-          calculationBreakdown: calc.breakdown as unknown as Prisma.InputJsonValue,
-          renderedPayload: {
-            dynamicFieldValues: draft.dynamicFieldValues,
-            items: calc.items,
-          } as unknown as Prisma.InputJsonValue,
-          amountInWords: calc.breakdown.amountInWords,
-        },
-      });
-
-      await auditService.record(
-        {
-          actorUserId: user.id,
-          action: 'INVOICE_FINALIZED',
-          entityType: 'INVOICE',
-          entityId: draft.id,
-          summary: `Finalized & issued invoice ${formattedNumber} (₹${calc.breakdown.grandTotal})`,
-          beforeState: { documentStatus: 'DRAFT' },
-          afterState: { documentStatus: 'ISSUED', invoiceNumber: formattedNumber, grandTotal: calc.breakdown.grandTotal },
-        },
-        tx
-      );
-
-      return formattedNumber;
-    });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        throw new ConflictError(
+          `Invoice number ${TOUR_OPERATOR_FIXED_PREFIX}${normalizedCustomCode} already exists. Please choose a different 3-character Custom Invoice Code.`,
+          'DUPLICATE_INVOICE_NUMBER'
+        );
+      }
+      throw err;
+    }
 
     await notificationService.emitToRoleCodes(['COMPANY_ADMIN', 'ACCOUNTS_MANAGER'], {
       eventType: 'INVOICE_ISSUED',

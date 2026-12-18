@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { InvoiceHeader } from '@/shared/components/InvoiceHeader';
+import { InvoiceHeader, formatCompanyAddressLine } from '@/shared/components/InvoiceHeader';
 import type { CompanyProfile } from '@/types';
 
 const sampleCompany: CompanyProfile = {
@@ -109,5 +109,15 @@ describe('InvoiceHeader reusable component', () => {
     const logoImg = screen.getByRole('img', { name: 'Vedagna Info Solutions Private Limited' });
     expect(logoImg).toBeInTheDocument();
     expect(screen.getByText('DRAFT (Pending)')).toBeInTheDocument();
+  });
+
+  it('formats customer and company addresses cleanly without leading commas or empty separators', () => {
+    expect(formatCompanyAddressLine('', 'Andhra Pradesh', '')).toBe('Andhra Pradesh');
+    expect(formatCompanyAddressLine(', Andhra Pradesh', 'Andhra Pradesh', '')).toBe('Andhra Pradesh');
+    expect(formatCompanyAddressLine('', '', '522002')).toBe('522002');
+    expect(formatCompanyAddressLine('', '', '')).toBe('');
+    expect(formatCompanyAddressLine('Main Road', 'Andhra Pradesh', '522002', 'Guntur')).toBe(
+      'Main Road, Guntur, Andhra Pradesh - 522002'
+    );
   });
 });

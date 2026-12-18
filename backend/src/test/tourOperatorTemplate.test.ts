@@ -210,9 +210,11 @@ describe('Tour Operator GST Tax Invoice Template & Lifecycle', () => {
 
     const finRes = await request(app)
       .post(`/api/invoices/${badDraft.body.data.id}/finalize`)
-      .set('Authorization', `Bearer ${empToken}`);
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ customInvoiceCode: '001' });
     expect(finRes.status).toBe(200);
     expect(finRes.body.data.documentStatus).toBe('ISSUED');
+    expect(finRes.body.data.invoiceNumber).toBe('INV-VIS-876001');
     const invoiceId = finRes.body.data.id as string;
     const grandTotal = finRes.body.data.breakdown.grandTotal;
 
@@ -250,5 +252,209 @@ describe('Tour Operator GST Tax Invoice Template & Lifecycle', () => {
     expect(pdfBin.status).toBe(200);
     expect(Buffer.from(pdfBin.body).subarray(0, 4).toString()).toBe('%PDF');
     expect(Buffer.from(pdfBin.body).length).toBeGreaterThan(20000);
+  });
+
+  it('enforces INV-VIS-876 + 3-char custom code uniqueness, omits Discount in PDF, formats custom customer cleanly, and enforces Paid validation', async () => {
+    // 1. Saved draft does NOT consume an invoice number
+    const draftOnly = await request(app)
+      .post('/api/invoices')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        templateId: tourTemplateId,
+        customCustomer: { name: 'yaswanth' },
+        invoiceDate: '2026-12-18',
+        placeOfSupplyCode: '37',
+        dynamicFieldValues: {
+          package_name: 'Goa Holiday Package',
+          booking_reference: 'GOA-876-01',
+          travel_departure_date: '2027-01-10',
+          return_date: '2027-01-14',
+          number_of_guests: 2,
+          adults_count: 2,
+        },
+        items: [
+          {
+            itemName: 'Goa Holiday Package',
+            description: 'Holiday Tour Package: Hotel Accommodation, Sightseeing, Guided Transfers & Meal Plan',
+            hsnSac: '998552',
+            quantity: 1,
+            unit: 'PKG',
+            unitPrice: 50000,
+            gstRate: 5,
+            isTaxInclusive: true,
+          },
+        ],
+      });
+    expect(draftOnly.status).toBe(201);
+    expect(draftOnly.body.data.invoiceNumber).toBeNull();
+    // Change 1: Custom customer address without street does NOT have leading comma
+    expect(draftOnly.body.data.customerAddress).toBe('Andhra Pradesh');
+
+    // Change 8: Reject invalid custom code lengths (< 3, > 3, invalid chars)
+    for (const invalidCode of ['', 'AB', 'ABCD', 'A-1']) {
+      const badCodeRes = await request(app)
+        .post(`/api/invoices/${draftOnly.body.data.id}/finalize`)
+        .set('Authorization', `Bearer ${empToken}`)
+        .send({
+          customInvoiceCode: invalidCode,
+          initialPayment: {
+            paymentStatus: 'PAID',
+            amount: 50000,
+            paymentMethod: 'UPI',
+            paymentDate: '2026-12-18',
+          },
+        });
+      expect(badCodeRes.status).toBe(422);
+    }
+
+    // Change 6: Cannot mark Paid with insufficient/zero payment amount
+    const badPaidFin = await request(app)
+      .post(`/api/invoices/${draftOnly.body.data.id}/finalize`)
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        customInvoiceCode: 'ABC',
+        initialPayment: {
+          paymentStatus: 'PAID',
+          amount: 1000,
+          paymentMethod: 'UPI',
+          paymentDate: '2026-12-18',
+        },
+      });
+    expect(badPaidFin.status).toBe(422);
+
+    // Finalize with lowercase 'abc' -> normalizes to uppercase INV-VIS-876ABC
+    const fin1 = await request(app)
+      .post(`/api/invoices/${draftOnly.body.data.id}/finalize`)
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        customInvoiceCode: 'abc',
+        initialPayment: {
+          paymentStatus: 'PAID',
+          amount: 50000,
+          paymentMethod: 'UPI',
+          transactionReference: 'UTR-VIS-ABC',
+          paymentDate: '2026-12-18',
+        },
+      });
+    expect(fin1.status).toBe(200);
+    expect(fin1.body.data.invoiceNumber).toBe('INV-VIS-876ABC');
+    expect(fin1.body.data.paymentStatus).toBe('PAID');
+    expect(fin1.body.data.paidAmount).toBe(50000);
+    expect(fin1.body.data.outstandingAmount).toBe(0);
+
+    // Verify compiled PDF HTML has clean address, INV-VIS-876ABC, default description, and no Discount column
+    const htmlRes = await pdfService.compileInvoiceHtml(fin1.body.data.id);
+    expect(htmlRes.html).toContain('INV-VIS-876ABC');
+    expect(htmlRes.html).toContain('Holiday Tour Package: Hotel Accommodation, Sightseeing, Guided Transfers &amp; Meal Plan');
+    expect(htmlRes.html).toContain('yaswanth');
+    expect(htmlRes.html).not.toContain(', Andhra Pradesh');
+    expect(htmlRes.html).not.toContain('<th>Disc</th>');
+    expect(htmlRes.html).not.toContain('<th>Discount</th>');
+
+    // Verify complete invoice number appears in invoice history
+    const listRes = await request(app).get('/api/invoices').set('Authorization', `Bearer ${empToken}`);
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.data.some((inv: { invoiceNumber: string }) => inv.invoiceNumber === 'INV-VIS-876ABC')).toBe(true);
+
+    // Change 8: Reject duplicate custom code ABC (409 Conflict) while accepting distinct X7P -> INV-VIS-876X7P
+    const dupDraft = await request(app)
+      .post('/api/invoices')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        templateId: tourTemplateId,
+        customerId: localCustomerId,
+        invoiceDate: '2026-12-18',
+        placeOfSupplyCode: '29',
+        dynamicFieldValues: {
+          package_name: 'Duplicate Code Check',
+          booking_reference: 'DUP-01',
+          travel_departure_date: '2027-02-01',
+          return_date: '2027-02-05',
+          number_of_guests: 2,
+          adults_count: 2,
+        },
+        items: [
+          {
+            itemName: 'Duplicate Code Check',
+            hsnSac: '998552',
+            quantity: 1,
+            unit: 'PKG',
+            unitPrice: 25000,
+            gstRate: 5,
+            isTaxInclusive: true,
+          },
+        ],
+      });
+    expect(dupDraft.status).toBe(201);
+
+    const dupFin = await request(app)
+      .post(`/api/invoices/${dupDraft.body.data.id}/finalize`)
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        customInvoiceCode: 'ABC',
+        initialPayment: {
+          paymentStatus: 'PAID',
+          amount: 25000,
+          paymentMethod: 'UPI',
+          paymentDate: '2026-12-18',
+        },
+      });
+    expect(dupFin.status).toBe(409);
+
+    // Concurrent finalization of same custom code -> only one succeeds, the other gets 409 Conflict
+    const secondDraft = await request(app)
+      .post('/api/invoices')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        templateId: tourTemplateId,
+        customerId: localCustomerId,
+        invoiceDate: '2026-12-18',
+        placeOfSupplyCode: '29',
+        dynamicFieldValues: {
+          package_name: 'Concurrent Same Code',
+          booking_reference: 'CONC-X7P',
+          travel_departure_date: '2027-02-01',
+          return_date: '2027-02-05',
+          number_of_guests: 2,
+          adults_count: 2,
+        },
+        items: [
+          {
+            itemName: 'Concurrent Same Code',
+            hsnSac: '998552',
+            quantity: 1,
+            unit: 'PKG',
+            unitPrice: 25000,
+            gstRate: 5,
+            isTaxInclusive: true,
+          },
+        ],
+      });
+    const [r1, r2] = await Promise.all([
+      request(app)
+        .post(`/api/invoices/${dupDraft.body.data.id}/finalize`)
+        .set('Authorization', `Bearer ${empToken}`)
+        .send({
+          customInvoiceCode: 'x7p',
+          initialPayment: { paymentStatus: 'PAID', amount: 25000, paymentMethod: 'UPI', paymentDate: '2026-12-18' },
+        }),
+      request(app)
+        .post(`/api/invoices/${secondDraft.body.data.id}/finalize`)
+        .set('Authorization', `Bearer ${empToken}`)
+        .send({
+          customInvoiceCode: 'X7P',
+          initialPayment: { paymentStatus: 'PAID', amount: 25000, paymentMethod: 'UPI', paymentDate: '2026-12-18' },
+        }),
+    ]);
+    const statuses = [r1.status, r2.status].sort();
+    expect(statuses).toEqual([200, 409]);
+    const winner = r1.status === 200 ? r1 : r2;
+    expect(winner.body.data.invoiceNumber).toBe('INV-VIS-876X7P');
+
+    // Previously generated invoice number INV-VIS-876ABC is preserved
+    const prevInv = await request(app)
+      .get(`/api/invoices/${fin1.body.data.id}`)
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(prevInv.body.data.invoiceNumber).toBe('INV-VIS-876ABC');
   });
 });

@@ -5,6 +5,7 @@ import {
   Button,
   Card,
   CardContent,
+  Divider,
   Grid2 as Grid,
   MenuItem,
   Stack,
@@ -253,43 +254,93 @@ export const CompanySettingsPage: React.FC = () => {
           )}
 
           {tab === 2 && (
-            <Grid container spacing={2}>
-              <Grid size={{ xs: 6, sm: 3 }}>
-                <TextField fullWidth size="small" label="Prefix" value={form.numberingConfig.prefix} onChange={(e) => setForm({ ...form, numberingConfig: { ...form.numberingConfig, prefix: e.target.value } })} />
-              </Grid>
-              <Grid size={{ xs: 6, sm: 3 }}>
-                <TextField fullWidth size="small" label="Suffix" value={form.numberingConfig.suffix} onChange={(e) => setForm({ ...form, numberingConfig: { ...form.numberingConfig, suffix: e.target.value } })} />
-              </Grid>
-              <Grid size={{ xs: 6, sm: 3 }}>
-                <TextField fullWidth size="small" type="number" label="Digit Count" value={form.numberingConfig.digitCount} onChange={(e) => setForm({ ...form, numberingConfig: { ...form.numberingConfig, digitCount: Number(e.target.value) || 4 } })} />
-              </Grid>
-              <Grid size={{ xs: 6, sm: 3 }}>
-                <TextField fullWidth size="small" type="number" label="Next Number" value={form.numberingConfig.nextNumber} onChange={(e) => setForm({ ...form, numberingConfig: { ...form.numberingConfig, nextNumber: Number(e.target.value) || 1 } })} />
-              </Grid>
-              <Grid size={{ xs: 12, sm: 6 }}>
-                <TextField
-                  select
-                  fullWidth
-                  size="small"
-                  label="Reset Rule"
-                  value={form.numberingConfig.resetRule}
-                  onChange={(e) => setForm({ ...form, numberingConfig: { ...form.numberingConfig, resetRule: e.target.value as CompanyProfile['numberingConfig']['resetRule'] } })}
-                >
-                  <MenuItem value="FINANCIAL_YEAR">Financial Year (Apr–Mar)</MenuItem>
-                  <MenuItem value="CALENDAR_YEAR">Calendar Year (Jan–Dec)</MenuItem>
-                  <MenuItem value="MONTHLY">Monthly</MenuItem>
-                  <MenuItem value="NEVER">Never Reset</MenuItem>
-                </TextField>
-              </Grid>
-              <Grid size={{ xs: 12, sm: 6 }}>
-                <Box sx={{ p: 1.5, bgcolor: 'action.hover', borderRadius: 1.5 }}>
-                  <Typography variant="caption" color="text.secondary">Sample Next Number</Typography>
-                  <Typography variant="subtitle1" fontWeight={700}>
-                    {form.numberingConfig.prefix}2026-27/{String(form.numberingConfig.nextNumber).padStart(form.numberingConfig.digitCount, '0')}{form.numberingConfig.suffix}
-                  </Typography>
-                </Box>
-              </Grid>
-            </Grid>
+            <Stack spacing={3}>
+              <Box>
+                <Typography variant="subtitle2" fontWeight={700} mb={1.5}>
+                  Global Default Invoice Numbering
+                </Typography>
+                <Grid container spacing={2}>
+                  <Grid size={{ xs: 6, sm: 3 }}>
+                    <TextField fullWidth size="small" label="Prefix" value={form.numberingConfig.prefix} onChange={(e) => setForm({ ...form, numberingConfig: { ...form.numberingConfig, prefix: e.target.value } })} />
+                  </Grid>
+                  <Grid size={{ xs: 6, sm: 3 }}>
+                    <TextField fullWidth size="small" label="Suffix" value={form.numberingConfig.suffix} onChange={(e) => setForm({ ...form, numberingConfig: { ...form.numberingConfig, suffix: e.target.value } })} />
+                  </Grid>
+                  <Grid size={{ xs: 6, sm: 3 }}>
+                    <TextField fullWidth size="small" type="number" label="Digit Count" value={form.numberingConfig.digitCount} onChange={(e) => setForm({ ...form, numberingConfig: { ...form.numberingConfig, digitCount: Number(e.target.value) || 4 } })} />
+                  </Grid>
+                  <Grid size={{ xs: 6, sm: 3 }}>
+                    <TextField fullWidth size="small" type="number" label="Next Number" value={form.numberingConfig.nextNumber} onChange={(e) => setForm({ ...form, numberingConfig: { ...form.numberingConfig, nextNumber: Number(e.target.value) || 1 } })} />
+                  </Grid>
+                  <Grid size={{ xs: 12, sm: 6 }}>
+                    <TextField
+                      select
+                      fullWidth
+                      size="small"
+                      label="Reset Rule"
+                      value={form.numberingConfig.resetRule}
+                      onChange={(e) => setForm({ ...form, numberingConfig: { ...form.numberingConfig, resetRule: e.target.value as CompanyProfile['numberingConfig']['resetRule'] } })}
+                    >
+                      <MenuItem value="FINANCIAL_YEAR">Financial Year (Apr–Mar)</MenuItem>
+                      <MenuItem value="CALENDAR_YEAR">Calendar Year (Jan–Dec)</MenuItem>
+                      <MenuItem value="MONTHLY">Monthly</MenuItem>
+                      <MenuItem value="NEVER">Never Reset</MenuItem>
+                    </TextField>
+                  </Grid>
+                  <Grid size={{ xs: 12, sm: 6 }}>
+                    <Box sx={{ p: 1.5, bgcolor: 'action.hover', borderRadius: 1.5 }}>
+                      <Typography variant="caption" color="text.secondary">Sample Next Number</Typography>
+                      <Typography variant="subtitle1" fontWeight={700}>
+                        {form.numberingConfig.prefix}2026-27/{String(form.numberingConfig.nextNumber).padStart(form.numberingConfig.digitCount, '0')}{form.numberingConfig.suffix}
+                      </Typography>
+                    </Box>
+                  </Grid>
+                </Grid>
+              </Box>
+
+              <Divider />
+
+              <Box>
+                <Typography variant="subtitle2" fontWeight={700} mb={0.5}>
+                  Tour Operator GST Tax Invoice Numbering (TOUR_OPERATOR_GST_V1)
+                </Typography>
+                <Typography variant="caption" color="text.secondary" display="block" mb={1.5}>
+                  Uses fixed base prefix <strong>INV-VIS-876</strong> concatenated with a mandatory 3-character Custom Invoice Code (A–Z, 0–9) entered when finalizing the invoice. Saved drafts do not consume invoice numbers.
+                </Typography>
+                <Grid container spacing={2}>
+                  <Grid size={{ xs: 12, sm: 4 }}>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      label="Fixed Base Prefix"
+                      value="INV-VIS-876"
+                      InputProps={{ readOnly: true }}
+                      helperText="Locked constant prefix (cannot be edited)"
+                    />
+                  </Grid>
+                  <Grid size={{ xs: 12, sm: 4 }}>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      label="Custom Invoice Code Format"
+                      value="3 Characters (A–Z, 0–9)"
+                      InputProps={{ readOnly: true }}
+                      helperText="Entered per invoice in Custom Invoice Code (3 Characters)"
+                    />
+                  </Grid>
+                  <Grid size={{ xs: 12, sm: 4 }}>
+                    <Box sx={{ p: 1.5, bgcolor: 'action.hover', borderRadius: 1.5 }}>
+                      <Typography variant="caption" color="text.secondary">
+                        Sample Generated Numbers
+                      </Typography>
+                      <Typography variant="subtitle2" fontWeight={700}>
+                        INV-VIS-876ABC • INV-VIS-876001 • INV-VIS-876X7P
+                      </Typography>
+                    </Box>
+                  </Grid>
+                </Grid>
+              </Box>
+            </Stack>
           )}
 
           {tab === 3 && (

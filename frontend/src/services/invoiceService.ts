@@ -8,6 +8,7 @@ import type {
   TransactionTaxType,
   UserProfile,
 } from '@/types';
+import { formatCompanyAddressLine } from '@/shared/components/InvoiceHeader';
 import { validateDynamicFormValues } from '@/utils/dynamicZodSchema';
 import { calculateInvoicePreview, type LineItemInput } from '@/utils/safeFormulaEvaluator';
 import { ApiError, httpClient } from './apiClient';
@@ -135,8 +136,13 @@ export const invoiceService = {
     const custName = customer?.name || payload.customCustomer?.name?.trim() || 'Walk-in Customer';
     const custId = customer?.id ?? null;
     const custAddress = customer
-      ? `${customer.billingAddress}${customer.stateName ? `, ${customer.stateName}` : ''}${customer.pinCode ? ` - ${customer.pinCode}` : ''}`
-      : payload.customCustomer?.billingAddress || '';
+      ? formatCompanyAddressLine(customer.billingAddress, customer.stateName, customer.pinCode)
+      : formatCompanyAddressLine(
+          payload.customCustomer?.billingAddress,
+          payload.customCustomer?.stateName,
+          payload.customCustomer?.pinCode,
+          payload.customCustomer?.city
+        );
     const custPhone = customer?.mobileNumber || payload.customCustomer?.mobileNumber || '';
     const custEmail = customer?.email || payload.customCustomer?.email || '';
     const custGstin = customer?.gstin || payload.customCustomer?.gstin || undefined;
@@ -237,9 +243,34 @@ export const invoiceService = {
     return created;
   },
 
-  async finalizeInvoice(id: string, actor: UserProfile): Promise<InvoiceRecord> {
+  async finalizeInvoice(
+    id: string,
+    actor: UserProfile,
+    initialPayment?: {
+      paymentStatus: 'UNPAID' | 'PAID' | 'PARTIALLY_PAID';
+      amount: number;
+      paymentMethod: string;
+      transactionReference?: string;
+      paymentDate?: string;
+      customInvoiceCode?: string;
+    }
+  ): Promise<InvoiceRecord> {
     if (!env.useMockApi) {
-      const res = await httpClient.post<{ data: InvoiceRecord }>(`/invoices/${id}/finalize`);
+      const body = initialPayment
+        ? {
+            initialPayment: {
+              paymentStatus: initialPayment.paymentStatus,
+              amount: initialPayment.amount,
+              paymentMethod: initialPayment.paymentMethod,
+              transactionReference: initialPayment.transactionReference,
+              paymentDate: initialPayment.paymentDate,
+            },
+            ...(initialPayment.customInvoiceCode !== undefined
+              ? { customInvoiceCode: initialPayment.customInvoiceCode }
+              : {}),
+          }
+        : undefined;
+      const res = await httpClient.post<{ data: InvoiceRecord }>(`/invoices/${id}/finalize`, body);
       return res.data.data;
     }
 
@@ -263,20 +294,54 @@ export const invoiceService = {
       throw new ApiError('At least one line item is required to finalize an invoice', 422);
     }
 
-    const cfg = db.company.numberingConfig;
-    const seqStr = String(cfg.nextNumber).padStart(cfg.digitCount, '0');
-    const fy = '2026-27';
-    const assignedNumber = `${cfg.prefix}${fy}/${seqStr}${cfg.suffix}`;
-    cfg.nextNumber += 1;
+    let assignedNumber = '';
+    if (tmpl?.code === 'TOUR_OPERATOR_GST_V1') {
+      const rawCode =
+        initialPayment?.customInvoiceCode ??
+        String(inv.dynamicFieldValues?.__customInvoiceCode ?? '');
+      const cleanCode = rawCode.trim().toUpperCase();
+      if (!/^[A-Z0-9]{3}$/.test(cleanCode)) {
+        throw new ApiError(
+          'Custom Invoice Code (3 Characters) is required and must be exactly 3 characters (A-Z, 0-9).',
+          422,
+          'VALIDATION_ERROR'
+        );
+      }
+      assignedNumber = `INV-VIS-876${cleanCode}`;
+      if (db.invoices.some((other) => other.id !== inv.id && other.invoiceNumber === assignedNumber)) {
+        throw new ApiError(
+          `Invoice number ${assignedNumber} already exists. Choose a different 3-character code.`,
+          409,
+          'DUPLICATE_INVOICE_NUMBER'
+        );
+      }
+    } else {
+      const cfg = db.company.numberingConfig;
+      const seqStr = String(cfg.nextNumber).padStart(cfg.digitCount, '0');
+      const fy = '2026-27';
+      assignedNumber = `${cfg.prefix}${fy}/${seqStr}${cfg.suffix}`;
+      cfg.nextNumber += 1;
+    }
 
     const now = new Date().toISOString();
     const grand = Number(inv.breakdown.grandTotal);
+    let paidAmount = inv.paidAmount;
+    if (initialPayment && initialPayment.paymentStatus === 'PAID') {
+      if (grand <= 0 || initialPayment.amount < grand - 0.01) {
+        throw new ApiError('Full invoice amount must be recorded as received before marking Paid.', 422);
+      }
+      paidAmount = grand;
+    } else if (initialPayment && initialPayment.paymentStatus === 'PARTIALLY_PAID' && initialPayment.amount > 0) {
+      paidAmount = Math.min(grand, initialPayment.amount);
+    }
+
     const updated: InvoiceRecord = {
       ...inv,
       invoiceNumber: assignedNumber,
       documentStatus: 'ISSUED',
-      paymentStatus: inv.paidAmount >= grand ? 'PAID' : inv.paidAmount > 0 ? 'PARTIALLY_PAID' : 'UNPAID',
-      outstandingAmount: Math.max(0, grand - inv.paidAmount),
+      paidAmount,
+      paymentStatus: paidAmount >= grand && grand > 0 ? 'PAID' : paidAmount > 0 ? 'PARTIALLY_PAID' : 'UNPAID',
+      outstandingAmount: Math.max(0, grand - paidAmount),
       finalizedAt: now,
       issuedAt: now,
       updatedAt: now,

@@ -8,7 +8,6 @@ import { PageContainer } from '@/layouts/PageContainer';
 import { companyService } from '@/services/companyService';
 import { customerService } from '@/services/customerService';
 import { invoiceService } from '@/services/invoiceService';
-import { paymentService } from '@/services/paymentService';
 import { productService } from '@/services/productService';
 import { templateService } from '@/services/templateService';
 import { DynamicFormRenderer, type InitialSettlementInput } from '@/shared/components/DynamicFormRenderer';
@@ -91,28 +90,13 @@ export const EditInvoiceDraftPage: React.FC = () => {
           return saved;
         }}
         onFinalize={async (invoiceId, initialPayment?: InitialSettlementInput) => {
-          const issued = await invoiceService.finalizeInvoice(invoiceId, user!);
-          if (
-            initialPayment &&
-            initialPayment.paymentStatus !== 'UNPAID' &&
-            initialPayment.amount > 0 &&
-            hasPermission('payments:write')
-          ) {
-            await paymentService.recordPayment(
-              {
-                invoiceId: issued.id,
-                paymentDate: initialPayment.paymentDate,
-                amount: initialPayment.amount,
-                paymentMethod: initialPayment.paymentMethod,
-                transactionReference: initialPayment.transactionReference || '',
-                notes: 'Recorded at invoice issuance',
-              },
-              user!
-            );
+          const issued = await invoiceService.finalizeInvoice(invoiceId, user!, initialPayment);
+          if (initialPayment && initialPayment.paymentStatus !== 'UNPAID' && initialPayment.amount > 0) {
             await queryClient.invalidateQueries({ queryKey: ['payments'] });
             await queryClient.invalidateQueries({ queryKey: ['customers'] });
           }
           await queryClient.invalidateQueries({ queryKey: ['invoices'] });
+          await queryClient.invalidateQueries({ queryKey: ['company'] });
           showToast(`Issued invoice ${issued.invoiceNumber}`, 'success');
           navigate(`/invoices/${issued.id}/preview`);
         }}

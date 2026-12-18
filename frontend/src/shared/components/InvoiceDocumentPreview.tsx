@@ -119,9 +119,9 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
     '';
 
   const resolvedCustomerName = customer?.name || 'Select Customer';
-  const resolvedCustomerAddress =
-    customerAddress ||
-    (customer ? formatCompanyAddressLine(customer.billingAddress, customer.stateName, customer.pinCode) : '');
+  const resolvedCustomerAddress = customer
+    ? formatCompanyAddressLine(customer.billingAddress, customer.stateName, customer.pinCode)
+    : formatCompanyAddressLine(customerAddress);
   const resolvedCustomerPhone = customerPhone || customer?.mobileNumber || '';
   const resolvedCustomerEmail = customerEmail || customer?.email || '';
   const resolvedCustomerGstin = String(dynamicFieldValues.buyer_gstin || customer?.gstin || '');
@@ -147,11 +147,14 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
       dynamicFieldValues[f.fieldKey] !== false
   );
 
+  const isTourOperator = template.code === 'TOUR_OPERATOR_GST_V1';
   // Determine PDF columns from template repeater configuration
   const repeaterField = template.fields.find((f) => f.fieldType === 'repeater');
   const configuredPdfCols: RepeaterColumnConfig[] | null =
     repeaterField?.repeaterColumns?.some((c) => c.showInPdf !== undefined)
-      ? repeaterField.repeaterColumns.filter((c) => c.showInPdf !== false && c.key !== 'productId')
+      ? repeaterField.repeaterColumns.filter(
+          (c) => c.showInPdf !== false && c.key !== 'productId' && (!isTourOperator || c.key !== 'discountValue')
+        )
       : null;
 
   const uniformGstRate = (() => {
@@ -451,7 +454,7 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
                         <TableCell>HSN/SAC</TableCell>
                         <TableCell align="right">Qty</TableCell>
                         <TableCell align="right">Rate</TableCell>
-                        <TableCell align="right">Disc</TableCell>
+                        {!isTourOperator && <TableCell align="right">Disc</TableCell>}
                         {template.supportsGst && <TableCell align="right">GST %</TableCell>}
                         <TableCell align="right">Taxable</TableCell>
                         <TableCell align="right">Total</TableCell>
@@ -495,7 +498,9 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
                             {item.quantity} {item.unit}
                           </TableCell>
                           <TableCell align="right">{formatCurrency(item.unitPrice, currencyCode)}</TableCell>
-                          <TableCell align="right">{formatCurrency(item.discountAmount, currencyCode)}</TableCell>
+                          {!isTourOperator && (
+                            <TableCell align="right">{formatCurrency(item.discountAmount, currencyCode)}</TableCell>
+                          )}
                           {template.supportsGst && <TableCell align="right">{item.gstRate}%</TableCell>}
                           <TableCell align="right">{formatCurrency(item.taxableAmount, currencyCode)}</TableCell>
                           <TableCell align="right" sx={{ fontWeight: 600 }}>

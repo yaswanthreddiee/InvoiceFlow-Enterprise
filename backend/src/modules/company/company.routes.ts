@@ -28,6 +28,7 @@ const updateCompanySchema = z.object({
   bankDetails: z.record(z.unknown()).optional(),
   invoiceDefaults: z.record(z.unknown()).optional(),
   numberingConfig: z.record(z.unknown()).optional(),
+  templateNumberingConfigs: z.record(z.unknown()).optional(),
 });
 
 companyRouter.get('/', requireAuth, async (req: AuthedRequest, res, next) => {

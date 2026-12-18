@@ -336,8 +336,10 @@ describe('Custom Customer, GST-Inclusive Extraction, Complete Summary & Employee
 
     const finalizeRes = await request(app)
       .post(`/api/invoices/${invId}/finalize`)
-      .set('Authorization', `Bearer ${empToken}`);
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ customInvoiceCode: 'ENH' });
     expect(finalizeRes.status).toBe(200);
+    expect(finalizeRes.body.data.invoiceNumber).toBe('INV-VIS-876ENH');
     expect(finalizeRes.body.data.paymentStatus).toBe('UNPAID');
 
     // TEST 7: Employee records partial payment ₹20,000

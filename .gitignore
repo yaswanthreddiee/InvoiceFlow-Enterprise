@@ -45,3 +45,5 @@ Thumbs.db
 !.vscode/extensions.json
 .idea/
 .neon
+.vercel
+.env*

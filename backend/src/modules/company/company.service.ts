@@ -3,12 +3,41 @@ import { getPrisma } from '../../db/prisma.js';
 import { NotFoundError } from '../../shared/errors.js';
 import { auditService } from '../audit/audit.service.js';
 
+export const TOUR_OPERATOR_SEQUENCE_KEY = 'TOUR_OPERATOR_GST_V1';
+export const TOUR_OPERATOR_FIXED_PREFIX = 'INV-VIS-876';
+
+export async function ensureTourOperatorSequence(
+  prisma: Pick<Awaited<ReturnType<typeof getPrisma>>, 'invoiceSequence'>
+) {
+  return prisma.invoiceSequence.upsert({
+    where: { sequenceKey: TOUR_OPERATOR_SEQUENCE_KEY },
+    update: {
+      prefix: TOUR_OPERATOR_FIXED_PREFIX,
+      financialYear: '',
+      resetRule: 'NEVER',
+      isActive: true,
+    },
+    create: {
+      sequenceKey: TOUR_OPERATOR_SEQUENCE_KEY,
+      prefix: TOUR_OPERATOR_FIXED_PREFIX,
+      suffix: '',
+      financialYear: '',
+      startingNumber: 876,
+      nextNumber: 876,
+      digitCount: 1,
+      resetRule: 'NEVER',
+      isActive: true,
+    },
+  });
+}
+
 export const companyService = {
   async getProfile() {
     const prisma = await getPrisma();
     const company = await prisma.companySetting.findFirst();
     if (!company) throw new NotFoundError('Company settings not initialized');
     const seq = await prisma.invoiceSequence.findFirst({ where: { sequenceKey: 'DEFAULT' } });
+    const tourSeq = await ensureTourOperatorSequence(prisma);
 
     return {
       id: company.id,
@@ -48,6 +77,16 @@ export const companyService = {
             digitCount: 4,
             resetRule: 'FINANCIAL_YEAR',
           },
+      templateNumberingConfigs: {
+        [TOUR_OPERATOR_SEQUENCE_KEY]: {
+          prefix: tourSeq.prefix,
+          suffix: tourSeq.suffix,
+          startingNumber: tourSeq.startingNumber,
+          nextNumber: tourSeq.nextNumber,
+          digitCount: tourSeq.digitCount,
+          resetRule: tourSeq.resetRule,
+        },
+      },
     };
   },
 
@@ -98,10 +137,63 @@ export const companyService = {
           ...(nc.prefix !== undefined ? { prefix: String(nc.prefix) } : {}),
           ...(nc.suffix !== undefined ? { suffix: String(nc.suffix) } : {}),
           ...(nc.digitCount !== undefined ? { digitCount: Number(nc.digitCount) } : {}),
-          ...(nc.nextNumber !== undefined ? { nextNumber: Number(nc.nextNumber) } : {}),
+          ...(nc.startingNumber !== undefined ? { startingNumber: Math.max(1, Math.floor(Number(nc.startingNumber))) } : {}),
+          ...(nc.nextNumber !== undefined ? { nextNumber: Math.max(1, Math.floor(Number(nc.nextNumber))) } : {}),
           ...(nc.resetRule !== undefined ? { resetRule: String(nc.resetRule) } : {}),
         },
       });
+    }
+
+    if (input.templateNumberingConfigs && typeof input.templateNumberingConfigs === 'object') {
+      const map = input.templateNumberingConfigs as Record<string, unknown>;
+      for (const [seqKey, rawVal] of Object.entries(map)) {
+        if (!rawVal || typeof rawVal !== 'object') continue;
+        const tc = rawVal as Record<string, unknown>;
+        const existingSeq = await prisma.invoiceSequence.findUnique({ where: { sequenceKey: seqKey } });
+        const isTourSeq = seqKey === TOUR_OPERATOR_SEQUENCE_KEY;
+        const nextPrefix = isTourSeq
+          ? TOUR_OPERATOR_FIXED_PREFIX
+          : tc.prefix !== undefined
+          ? String(tc.prefix).slice(0, 30)
+          : existingSeq?.prefix ?? 'INV/';
+        const nextSuffix = tc.suffix !== undefined ? String(tc.suffix).slice(0, 30) : existingSeq?.suffix ?? '';
+        const nextStart =
+          tc.startingNumber !== undefined
+            ? Math.max(1, Math.floor(Number(tc.startingNumber) || 1))
+            : existingSeq?.startingNumber ?? 876;
+        const nextSeqNum =
+          tc.nextNumber !== undefined
+            ? Math.max(1, Math.floor(Number(tc.nextNumber) || nextStart))
+            : existingSeq?.nextNumber ?? nextStart;
+        const nextDigits =
+          tc.digitCount !== undefined
+            ? Math.max(1, Math.min(10, Math.floor(Number(tc.digitCount) || 1)))
+            : existingSeq?.digitCount ?? 1;
+        const nextResetRule = tc.resetRule !== undefined ? String(tc.resetRule) : existingSeq?.resetRule ?? 'NEVER';
+
+        await prisma.invoiceSequence.upsert({
+          where: { sequenceKey: seqKey },
+          update: {
+            prefix: nextPrefix,
+            suffix: nextSuffix,
+            startingNumber: nextStart,
+            nextNumber: nextSeqNum,
+            digitCount: nextDigits,
+            resetRule: nextResetRule,
+          },
+          create: {
+            sequenceKey: seqKey,
+            prefix: nextPrefix,
+            suffix: nextSuffix,
+            financialYear: seqKey === TOUR_OPERATOR_SEQUENCE_KEY ? '' : '2026-27',
+            startingNumber: nextStart,
+            nextNumber: nextSeqNum,
+            digitCount: nextDigits,
+            resetRule: nextResetRule,
+            isActive: true,
+          },
+        });
+      }
     }
 
     await auditService.record({

@@ -229,6 +229,27 @@ export async function seedDatabase(prisma: PrismaClient): Promise<void> {
     },
   });
 
+  await prisma.invoiceSequence.upsert({
+    where: { sequenceKey: 'TOUR_OPERATOR_GST_V1' },
+    update: {
+      prefix: 'INV-VIS-876',
+      financialYear: '',
+      resetRule: 'NEVER',
+      isActive: true,
+    },
+    create: {
+      sequenceKey: 'TOUR_OPERATOR_GST_V1',
+      prefix: 'INV-VIS-876',
+      suffix: '',
+      financialYear: '',
+      startingNumber: 876,
+      nextNumber: 876,
+      digitCount: 1,
+      resetRule: 'NEVER',
+      isActive: true,
+    },
+  });
+
   // 5. Template Categories
   for (const cat of TEMPLATE_CATEGORY_SEED) {
     await prisma.templateCategory.upsert({
@@ -416,7 +437,6 @@ export async function seedDatabase(prisma: PrismaClient): Promise<void> {
     { key: 'quantity', label: 'Qty', type: 'number', required: true, visible: true, showInPdf: false, defaultValue: 1 },
     { key: 'unit', label: 'Unit', type: 'text', visible: true, showInPdf: false, defaultValue: 'PKG' },
     { key: 'unitPrice', label: 'Rate', type: 'number', required: true, visible: true, showInPdf: false },
-    { key: 'discountValue', label: 'Discount', type: 'number', visible: true, showInPdf: false, defaultValue: 0 },
     { key: 'gstRate', label: 'GST %', type: 'dropdown', visible: true, showInPdf: false, options: ['0', '5', '12', '18', '28'], defaultValue: 5 },
     { key: 'taxableAmount', label: 'Taxable Value', type: 'calculated', visible: true, showInPdf: true },
     { key: 'lineTotal', label: 'Line Total', type: 'calculated', visible: true, showInPdf: false },

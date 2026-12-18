@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { resetMockDb } from '@/services/mockDb';
@@ -87,7 +87,7 @@ describe('Tour Operator GST Tax Invoice Preview', () => {
     expect(screen.queryByText(/Integrated GST/)).not.toBeInTheDocument();
   });
 
-  it('allows selecting Paid / Unpaid status in invoice creation and reflects it in Live Invoice Preview', async () => {
+  it('enforces Tour Operator Inclusive-only GST, Paid-only status, no Discount col, Package/Product sync, and clean custom customer formatting', async () => {
     const db = resetMockDb();
     const tourTemplate = db.templates.find((t) => t.code === 'TOUR_OPERATOR_GST_V1')!;
     const onSaveDraft = vi.fn(async (payload) => ({
@@ -110,26 +110,105 @@ describe('Tour Operator GST Tax Invoice Preview', () => {
       />
     );
 
-    await user.click(screen.getByLabelText(/Payment Status/i));
+    // Change 2: Only GST Inclusive is selectable; GST Exclusive is absent
+    await user.click(screen.getByRole('combobox', { name: /Calculation Mode/i }));
+    expect(screen.queryByRole('option', { name: /GST Exclusive/i })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('option', { name: /GST Inclusive/i }));
+
+    // Change 3: Discount column removed from Service Details
+    expect(screen.queryByRole('columnheader', { name: /^Discount$/i })).not.toBeInTheDocument();
+
+    // Change 6: Only Paid status is selectable
+    await user.click(screen.getByRole('combobox', { name: /Payment Status/i }));
+    expect(screen.queryByRole('option', { name: /Unpaid/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Partially Paid/i })).not.toBeInTheDocument();
     await user.click(await screen.findByRole('option', { name: /Paid \(Full Settlement\)/i }));
 
-    await user.type(screen.getByPlaceholderText('Item name'), 'Kashmir Honeymoon Package');
-    await user.click(screen.getByRole('button', { name: /Live Invoice Preview/i }));
-    expect(await screen.findByText(/Status: PAID/)).toBeInTheDocument();
+    // Change 1: Custom customer without address does not render leading comma before state
+    await user.click(screen.getByRole('combobox', { name: /Customer/i }));
+    await user.click(await screen.findByText('+ Enter Custom Name'));
+    await user.type(await screen.findByLabelText(/Customer Name/i), 'yaswanth');
+    await user.click(screen.getByRole('combobox', { name: /Place of Supply/i }));
+    await user.click(await screen.findByRole('option', { name: /37 — Andhra Pradesh/i }));
 
-    // Fill required Tour fields and verify onFinalize receives PAID settlement details
-    await user.keyboard('{Escape}');
-    await user.type(screen.getByLabelText(/Package \/ Tour Name/i), 'Kashmir Honeymoon');
+    // Change 8: Fixed prefix INV-VIS-876 is read-only & custom code uppercases to 3 chars
+    const fixedPrefixInput = screen.getByLabelText(/Fixed Invoice Prefix/i);
+    expect(fixedPrefixInput).toHaveValue('INV-VIS-876');
+    expect(fixedPrefixInput).toHaveAttribute('readonly');
+    const customCodeInput = screen.getByLabelText(/Custom Invoice Code \(3 Characters\)/i);
+    await user.type(customCodeInput, 'ab');
+
+    // Change 9: Row 1 starts with default service description; Add Row populates row 2 without overwriting row 1 edits
+    const defaultDesc = 'Holiday Tour Package: Hotel Accommodation, Sightseeing, Guided Transfers & Meal Plan';
+    const descFieldsInitial = screen.getAllByPlaceholderText(/Detailed description/i);
+    expect(descFieldsInitial[0]).toHaveValue(defaultDesc);
+    await user.clear(descFieldsInitial[0]);
+    await user.type(descFieldsInitial[0], 'Custom Row 1 Itinerary');
+    await user.click(screen.getByRole('button', { name: /Add Row/i }));
+    const descFieldsAfterAdd = screen.getAllByPlaceholderText(/Detailed description/i);
+    expect(descFieldsAfterAdd).toHaveLength(2);
+    expect(descFieldsAfterAdd[0]).toHaveValue('Custom Row 1 Itinerary');
+    expect(descFieldsAfterAdd[1]).toHaveValue(defaultDesc);
+    const removeButtons = screen.getAllByRole('button', { name: /Remove item row/i });
+    await user.click(removeButtons[1]);
+
+    // Change 4 (Scenario 1): Package / Tour Name -> Product / Service
+    const pkgInput = screen.getByLabelText(/Package \/ Tour Name/i);
+    const serviceInput = screen.getByPlaceholderText('Item name');
+    await user.type(pkgInput, 'Kashmir Honeymoon Special');
+    expect(serviceInput).toHaveValue('Kashmir Honeymoon Special');
+
+    // Change 4 (Scenario 2): Product / Service -> Package / Tour Name
+    await user.clear(serviceInput);
+    await user.type(serviceInput, 'Goa Holiday Package');
+    expect(pkgInput).toHaveValue('Goa Holiday Package');
+
+    // Change 4 (Req 8): Selecting an existing product from catalog syncs product name to Package / Tour Name
+    await user.clear(serviceInput);
+    if (!screen.queryByRole('listbox')) {
+      await user.click(screen.getByRole('button', { name: /Open/i }));
+    }
+    const firstActiveProduct = db.products.find((p) => p.isActive)!;
+    await user.click(await screen.findByRole('option', { name: firstActiveProduct.name }));
+    expect(pkgInput).toHaveValue(firstActiveProduct.name);
+    expect(serviceInput).toHaveValue(firstActiveProduct.name);
+
+    // Enter inclusive grand total (₹50,000)
+    const inclusiveInput = screen.getByLabelText(/Enter Total Amount \(Including GST\)/i);
+    await user.clear(inclusiveInput);
+    await user.type(inclusiveInput, '50000');
+
     await user.type(screen.getByLabelText(/Booking Reference/i), '#AV-999');
     await user.type(screen.getByLabelText(/Travel Departure/i), '2027-01-17');
     await user.type(screen.getByLabelText(/Return Date/i), '2027-01-23');
+
+    // Reject < 3 chars ('AB') on Finalize
+    await user.click(screen.getByRole('button', { name: /Finalize & Issue Invoice/i }));
+    expect(onFinalize).not.toHaveBeenCalled();
+    expect(await screen.findByText(/Custom Invoice Code \(3 Characters\) must be exactly 3 characters/i)).toBeInTheDocument();
+
+    // Complete 3rd character -> lowercase 'c' auto-converts to 'ABC' -> INV-VIS-876ABC in Preview and onFinalize
+    await user.type(customCodeInput, 'c');
+    expect(customCodeInput).toHaveValue('ABC');
+    expect(screen.getByText('INV-VIS-876ABC')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Live Invoice Preview/i }));
+    expect(await screen.findByText(/Status: PAID/)).toBeInTheDocument();
+    expect(screen.getAllByText('INV-VIS-876ABC').length).toBeGreaterThan(0);
+    expect(screen.getByText('yaswanth')).toBeInTheDocument();
+    expect(screen.queryByText(/,\s*Andhra Pradesh/)).not.toBeInTheDocument();
+    expect(screen.getAllByText('Andhra Pradesh').length).toBeGreaterThan(0);
+
+    const dialog = screen.getByRole('dialog');
+    fireEvent.keyDown(dialog, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: /Finalize & Issue Invoice/i }));
 
     await waitFor(() => {
       expect(onFinalize).toHaveBeenCalledWith(
         'inv-tour-paid-1',
-        expect.objectContaining({ paymentStatus: 'PAID' })
+        expect.objectContaining({ paymentStatus: 'PAID', amount: 50000, customInvoiceCode: 'ABC' })
       );
     });
-  }, 25000);
+  }, 30000);
 });

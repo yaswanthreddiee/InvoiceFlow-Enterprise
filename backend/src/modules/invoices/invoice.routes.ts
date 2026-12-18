@@ -143,13 +143,34 @@ invoiceRouter.put(
   }
 );
 
+const finalizeSchema = z
+  .object({
+    customInvoiceCode: z.string().max(20).optional(),
+    initialPayment: z
+      .object({
+        paymentStatus: z.enum(['UNPAID', 'PAID', 'PARTIALLY_PAID']),
+        amount: z.number().nonnegative(),
+        paymentMethod: z.string().min(1).max(30),
+        transactionReference: z.string().max(120).optional(),
+        paymentDate: z.string().optional(),
+      })
+      .optional(),
+  })
+  .optional();
+
 invoiceRouter.post(
   '/:id/finalize',
   requireAuth,
   requirePermission('invoices:finalize'),
+  validateBody(finalizeSchema),
   async (req: AuthedRequest, res, next) => {
     try {
-      const data = await invoiceService.finalize(String(req.params.id), req.user!);
+      const data = await invoiceService.finalize(
+        String(req.params.id),
+        req.user!,
+        req.body?.initialPayment,
+        req.body?.customInvoiceCode
+      );
       res.json({ success: true, data, meta: { requestId: req.requestId } });
     } catch (err) {
       next(err);

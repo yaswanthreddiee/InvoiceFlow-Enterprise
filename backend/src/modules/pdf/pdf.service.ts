@@ -6,8 +6,9 @@ import { INDIAN_STATES } from '../../constants/indianStates.js';
 import { getPrisma } from '../../db/prisma.js';
 import { NotFoundError } from '../../shared/errors.js';
 import { amountToIndianWords } from '../calculations/calculation.service.js';
-import { companyService } from '../company/company.service.js';
+import { companyService, TOUR_OPERATOR_SEQUENCE_KEY } from '../company/company.service.js';
 import { fileService } from '../files/file.service.js';
+import { formatAddressParts } from '../invoices/invoice.service.js';
 
 function escapeHtml(val: unknown): string {
   return String(val ?? '')
@@ -17,12 +18,8 @@ function escapeHtml(val: unknown): string {
     .replace(/"/g, '&quot;');
 }
 
-function formatAddressLine(addr: unknown, stateName: unknown, pinCode: unknown): string {
-  const base = String(addr || '').trim();
-  const state = String(stateName || '').trim();
-  const pin = String(pinCode || '').trim();
-  const withState = state && !base.toLowerCase().includes(state.toLowerCase()) ? `${base}, ${state}` : base;
-  return pin && !withState.includes(pin) ? `${withState} - ${pin}` : withState;
+function formatAddressLine(addr: unknown, stateName: unknown, pinCode: unknown, city?: unknown): string {
+  return formatAddressParts(addr, stateName, pinCode, city);
 }
 
 function formatPdfDate(val: unknown): string {
@@ -69,6 +66,8 @@ function resolveChromiumPath(): string | undefined {
     return env.CHROMIUM_EXECUTABLE_PATH;
   }
   const candidates = [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
     '/usr/bin/chromium',
@@ -221,13 +220,16 @@ export const pdfService = {
 
     const bankDetails = (companySnap.bankDetails as Record<string, unknown>) || {};
 
+    const isTourOperator = inv.template.code === TOUR_OPERATOR_SEQUENCE_KEY;
     // Determine dynamic columns configured on template repeater field
     const repeaterField = inv.templateVersion.fields.find((f) => f.fieldType === 'repeater');
     const rawCols = Array.isArray(repeaterField?.repeaterColumns)
       ? (repeaterField.repeaterColumns as unknown as RepeaterColRaw[])
       : [];
     const configuredPdfCols = rawCols.some((c) => c.showInPdf !== undefined)
-      ? rawCols.filter((c) => c.showInPdf !== false && c.key !== 'productId')
+      ? rawCols.filter(
+          (c) => c.showInPdf !== false && c.key !== 'productId' && (!isTourOperator || c.key !== 'discountValue')
+        )
       : null;
 
     const isNumericCol = (key: string) =>
@@ -249,7 +251,7 @@ export const pdfService = {
           <th>HSN/SAC</th>
           <th class="num">Qty</th>
           <th class="num">Rate</th>
-          <th class="num">Disc</th>
+          ${isTourOperator ? '' : '<th class="num">Disc</th>'}
           ${inv.template.supportsGst ? '<th class="num">GST %</th>' : ''}
           <th class="num">Taxable</th>
           <th class="num">Total</th>
@@ -293,7 +295,7 @@ export const pdfService = {
           <td>${escapeHtml(item.hsnSac)}</td>
           <td class="num">${Number(item.quantity)} ${escapeHtml(item.unit)}</td>
           <td class="num">${formatMoney(item.unitPrice, inv.currencyCode)}</td>
-          <td class="num">${formatMoney(item.discountAmount, inv.currencyCode)}</td>
+          ${isTourOperator ? '' : `<td class="num">${formatMoney(item.discountAmount, inv.currencyCode)}</td>`}
           ${inv.template.supportsGst ? `<td class="num">${Number(item.gstRate)}%</td>` : ''}
           <td class="num">${formatMoney(item.taxableAmount, inv.currencyCode)}</td>
           <td class="num"><strong>${formatMoney(item.lineTotal, inv.currencyCode)}</strong></td>
@@ -363,6 +365,14 @@ export const pdfService = {
     const reconChannel = String(inv.payments?.[0]?.paymentMethod || dynamicValues.reconciliation_channel || '');
     const customerGstin = String(dynamicValues.buyer_gstin || customerSnap.gstin || '');
 
+    const formattedCustomerAddr = formatAddressLine(
+      customerSnap.billingAddress,
+      customerSnap.stateName,
+      customerSnap.pinCode,
+      customCust?.city
+    );
+    const formattedCompanyAddr = formatAddressLine(companySnap.address, companySnap.stateName, companySnap.pinCode);
+
     const html = `<!doctype html>
 <html>
 <head>
@@ -415,7 +425,7 @@ export const pdfService = {
           ) : ''}
           <div class="brand">${escapeHtml(companyName)}</div>
         </div>
-        <div class="company-address">${escapeHtml(formatAddressLine(companySnap.address, companySnap.stateName, companySnap.pinCode))}</div>
+        ${formattedCompanyAddr ? `<div class="company-address">${escapeHtml(formattedCompanyAddr)}</div>` : ''}
         <div class="company-meta-grid">
           <div><strong>GSTIN:</strong> <span style="color:${accent};font-weight:700">${escapeHtml(companySnap.gstin || 'N/A')}</span></div>
           <div><strong>PAN:</strong> ${escapeHtml(companySnap.pan || 'N/A')}</div>
@@ -448,7 +458,7 @@ export const pdfService = {
     ${isBlockVisible('CUSTOMER_DETAILS') ? `<div class="box">
       <div class="panel-heading" style="${isMutedCustomer ? '' : `color:${accent}`}">${escapeHtml(customerBlock?.customText || 'BILLED TO (CLIENT / CUSTOMER):')}</div>
       <div style="font-weight:800;font-size:11.5px;margin-bottom:2px">${escapeHtml(customerSnap.name)}</div>
-      <div class="muted">${escapeHtml(formatAddressLine(customerSnap.billingAddress, customerSnap.stateName, customerSnap.pinCode))}</div>
+      ${formattedCustomerAddr ? `<div class="muted">${escapeHtml(formattedCustomerAddr)}</div>` : ''}
       ${customerSnap.mobileNumber ? `<div class="kv-line" style="margin-top:3px">Phone: ${escapeHtml(customerSnap.mobileNumber)}</div>` : ''}
       ${customerSnap.email ? `<div class="kv-line">Email: ${escapeHtml(customerSnap.email)}</div>` : ''}
       ${customerGstin ? `<div class="kv-line" style="color:${accent};font-weight:600">GSTIN: ${escapeHtml(customerGstin)}</div>` : ''}

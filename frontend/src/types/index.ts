@@ -165,6 +165,17 @@ export interface CompanyProfile {
     digitCount: number;
     resetRule: 'FINANCIAL_YEAR' | 'CALENDAR_YEAR' | 'MONTHLY' | 'NEVER';
   };
+  templateNumberingConfigs?: Record<
+    string,
+    {
+      prefix: string;
+      suffix: string;
+      startingNumber: number;
+      nextNumber: number;
+      digitCount: number;
+      resetRule: 'FINANCIAL_YEAR' | 'CALENDAR_YEAR' | 'MONTHLY' | 'NEVER';
+    }
+  >;
 }
 
 export interface FieldOption {
@@ -397,6 +408,7 @@ export type TransactionTaxType =
 export interface CustomCustomerInput {
   name: string;
   billingAddress?: string;
+  city?: string;
   mobileNumber?: string;
   email?: string;
   gstin?: string;

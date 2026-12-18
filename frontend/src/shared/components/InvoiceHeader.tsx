@@ -7,13 +7,35 @@ import { formatDate } from '@/utils/formatters';
 export function formatCompanyAddressLine(
   address?: string,
   stateName?: string,
-  pinCode?: string
+  pinCode?: string,
+  city?: string
 ): string {
-  const base = (address || '').trim();
-  const state = (stateName || '').trim();
-  const pin = (pinCode || '').trim();
-  const withState = state && !base.toLowerCase().includes(state.toLowerCase()) ? `${base}, ${state}` : base;
-  return pin && !withState.includes(pin) ? `${withState} - ${pin}` : withState;
+  const clean = (val?: string) =>
+    (val || '')
+      .trim()
+      .replace(/^[\s,\-]+|[\s,\-]+$/g, '')
+      .trim();
+
+  const parts = clean(address)
+    .split(',')
+    .map((p) => clean(p))
+    .filter(Boolean);
+
+  const cityStr = clean(city);
+  if (cityStr && !parts.some((p) => p.toLowerCase() === cityStr.toLowerCase())) {
+    parts.push(cityStr);
+  }
+
+  const stateStr = clean(stateName);
+  if (stateStr && !parts.some((p) => p.toLowerCase().includes(stateStr.toLowerCase()))) {
+    parts.push(stateStr);
+  }
+
+  const baseLine = parts.join(', ');
+  const pinStr = clean(pinCode);
+  if (!pinStr) return baseLine;
+  if (!baseLine) return pinStr;
+  return baseLine.includes(pinStr) ? baseLine : `${baseLine} - ${pinStr}`;
 }
 
 export const CompanyLogo: React.FC<{

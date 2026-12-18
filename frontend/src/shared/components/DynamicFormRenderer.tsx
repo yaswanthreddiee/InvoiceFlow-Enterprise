@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
+  Autocomplete,
   Box,
   Button,
   Card,
@@ -28,6 +29,8 @@ import {
   TableRow,
   TextField,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
@@ -63,6 +66,7 @@ export interface InitialSettlementInput {
   paymentMethod: PaymentMethod;
   transactionReference?: string;
   paymentDate: string;
+  customInvoiceCode?: string;
 }
 
 interface DynamicFormRendererProps {
@@ -103,16 +107,20 @@ interface DynamicFormRendererProps {
 }
 
 const CUSTOM_CUSTOMER_OPTION = '__CUSTOM__';
+const TOUR_FIXED_INVOICE_PREFIX = 'INV-VIS-876';
+export const DEFAULT_TOUR_SERVICE_DESCRIPTION =
+  'Holiday Tour Package: Hotel Accommodation, Sightseeing, Guided Transfers & Meal Plan';
 
 const createEmptyLineItem = (template?: InvoiceTemplate, defaultInclusive = false): LineItemInput => {
   const repeater = template?.fields.find((f) => f.fieldType === 'repeater');
   const cols = repeater?.repeaterColumns ?? [];
   const colDefault = (key: string) => cols.find((c) => c.key === key)?.defaultValue;
+  const isTour = template?.code === 'TOUR_OPERATOR_GST_V1';
 
   return {
     id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     itemName: '',
-    description: '',
+    description: isTour ? DEFAULT_TOUR_SERVICE_DESCRIPTION : '',
     hsnSac: colDefault('hsnSac') !== undefined ? String(colDefault('hsnSac')) : '',
     quantity: colDefault('quantity') !== undefined ? Number(colDefault('quantity')) || 1 : 1,
     unit: colDefault('unit') !== undefined ? String(colDefault('unit')) : 'NOS',
@@ -140,6 +148,11 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
   onSaveDraft,
   onFinalize,
 }) => {
+  const isTourOperator = template.code === 'TOUR_OPERATOR_GST_V1';
+  const theme = useTheme();
+  const isCompactViewport = useMediaQuery(theme.breakpoints.down('md'));
+  const activeProducts = useMemo(() => products.filter((p) => p.isActive), [products]);
+
   const startsCustom = Boolean(initialInvoice && !initialInvoice.customerId && initialInvoice.customCustomer?.name);
   const [customerId, setCustomerId] = useState(
     startsCustom ? CUSTOM_CUSTOMER_OPTION : initialInvoice?.customerId || customers[0]?.id || ''
@@ -187,14 +200,41 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
     for (const f of template.fields) {
       if (f.defaultValue !== undefined) defaults[f.fieldKey] = f.defaultValue;
     }
-    return { ...defaults, ...(initialInvoice?.dynamicFieldValues || {}) };
+    const merged = { ...defaults, ...(initialInvoice?.dynamicFieldValues || {}) };
+    if (isTourOperator) {
+      const pkg = String(merged.package_name ?? '').trim();
+      const firstItemName = initialInvoice?.items?.[0]?.itemName?.trim() || '';
+      if (!pkg && firstItemName) {
+        merged.package_name = firstItemName;
+      }
+    }
+    return merged;
   });
 
-  const [items, setItems] = useState<LineItemInput[]>(
-    initialInvoice?.items?.length ? initialInvoice.items : [createEmptyLineItem(template)]
-  );
+  const [items, setItems] = useState<LineItemInput[]>(() => {
+    if (initialInvoice?.items?.length) {
+      return initialInvoice.items.map((row, idx) => {
+        const normalizedRow = isTourOperator
+          ? {
+              ...row,
+              isTaxInclusive: true,
+              discountType: 'NONE' as DiscountType,
+              discountValue: 0,
+            }
+          : row;
+        if (isTourOperator && idx === 0 && !normalizedRow.itemName.trim()) {
+          const pkg = String(initialInvoice.dynamicFieldValues?.package_name ?? '').trim();
+          if (pkg) normalizedRow.itemName = pkg;
+        }
+        return normalizedRow;
+      });
+    }
+    return [createEmptyLineItem(template, isTourOperator)];
+  });
   const [calculationMode, setCalculationMode] = useState<'EXCLUSIVE' | 'INCLUSIVE'>(() =>
-    initialInvoice?.items?.some((i) => i.isTaxInclusive) || initialInvoice?.targetInclusiveGrandTotal != null
+    isTourOperator ||
+    initialInvoice?.items?.some((i) => i.isTaxInclusive) ||
+    initialInvoice?.targetInclusiveGrandTotal != null
       ? 'INCLUSIVE'
       : 'EXCLUSIVE'
   );
@@ -220,12 +260,14 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
 
   const savedInitialPay = (initialInvoice?.dynamicFieldValues?._initialPayment as Partial<InitialSettlementInput> | undefined);
   const [settlementStatus, setSettlementStatus] = useState<'UNPAID' | 'PAID' | 'PARTIALLY_PAID'>(
-    savedInitialPay?.paymentStatus ||
-      (initialInvoice?.paymentStatus === 'PAID'
-        ? 'PAID'
-        : initialInvoice?.paymentStatus === 'PARTIALLY_PAID'
-        ? 'PARTIALLY_PAID'
-        : 'UNPAID')
+    isTourOperator
+      ? 'PAID'
+      : savedInitialPay?.paymentStatus ||
+          (initialInvoice?.paymentStatus === 'PAID'
+            ? 'PAID'
+            : initialInvoice?.paymentStatus === 'PARTIALLY_PAID'
+            ? 'PARTIALLY_PAID'
+            : 'UNPAID')
   );
   const [settlementAmount, setSettlementAmount] = useState<number>(
     savedInitialPay?.amount ?? initialInvoice?.paidAmount ?? 0
@@ -235,6 +277,12 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
   );
   const [settlementReference, setSettlementReference] = useState<string>(
     savedInitialPay?.transactionReference || ''
+  );
+  const [customInvoiceCode, setCustomInvoiceCode] = useState<string>(() =>
+    String(initialInvoice?.dynamicFieldValues?.__customInvoiceCode ?? '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 3)
   );
 
   const isCustomCustomerSelected = customerId === CUSTOM_CUSTOMER_OPTION;
@@ -434,11 +482,12 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
   );
 
   const handleCalculationModeChange = (nextMode: 'EXCLUSIVE' | 'INCLUSIVE') => {
-    setCalculationMode(nextMode);
-    if (nextMode === 'EXCLUSIVE') {
+    const resolvedMode = isTourOperator ? 'INCLUSIVE' : nextMode;
+    setCalculationMode(resolvedMode);
+    if (resolvedMode === 'EXCLUSIVE') {
       setInvoiceTotalMode(false);
     }
-    setItems((prev) => prev.map((row) => ({ ...row, isTaxInclusive: nextMode === 'INCLUSIVE' })));
+    setItems((prev) => prev.map((row) => ({ ...row, isTaxInclusive: resolvedMode === 'INCLUSIVE' })));
   };
 
   const handleInclusiveTotalEntryChange = (rawVal: string) => {
@@ -476,8 +525,32 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
     );
   };
 
+  const clearPackageNameError = () => {
+    if (fieldErrors.package_name) {
+      setFieldErrors((prev) => {
+        const next = { ...prev };
+        delete next.package_name;
+        return next;
+      });
+    }
+  };
+
   const handleFieldChange = (fieldKey: string, val: unknown) => {
     setDynamicValues((prev) => ({ ...prev, [fieldKey]: val }));
+    if (isTourOperator && fieldKey === 'package_name') {
+      const nextName = String(val ?? '');
+      setItems((prev) =>
+        prev.map((row, idx) => {
+          if (idx !== 0) return row;
+          const matchedProd = row.productId ? products.find((p) => p.id === row.productId) : undefined;
+          return {
+            ...row,
+            itemName: nextName,
+            productId: matchedProd && matchedProd.name === nextName ? row.productId : undefined,
+          };
+        })
+      );
+    }
     if (fieldErrors[fieldKey]) {
       setFieldErrors((prev) => {
         const next = { ...prev };
@@ -487,7 +560,31 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
     }
   };
 
+  const handleItemNameChange = (rowIndex: number, nextName: string) => {
+    setItems((prev) =>
+      prev.map((row, idx) => {
+        if (idx !== rowIndex) return row;
+        const matchedProd = row.productId ? products.find((p) => p.id === row.productId) : undefined;
+        return {
+          ...row,
+          itemName: nextName,
+          productId: matchedProd && matchedProd.name === nextName ? row.productId : undefined,
+        };
+      })
+    );
+    if (isTourOperator && rowIndex === 0) {
+      setDynamicValues((prev) => (prev.package_name === nextName ? prev : { ...prev, package_name: nextName }));
+      clearPackageNameError();
+    }
+  };
+
   const handleProductSelect = (rowIndex: number, productId: string) => {
+    if (!productId) {
+      setItems((prev) =>
+        prev.map((row, idx) => (idx === rowIndex ? { ...row, productId: undefined } : row))
+      );
+      return;
+    }
     const prod = products.find((p) => p.id === productId);
     if (!prod) return;
     setItems((prev) =>
@@ -497,18 +594,24 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
               ...row,
               productId: prod.id,
               itemName: prod.name,
-              description: prod.description,
+              description:
+                prod.description || (isTourOperator ? row.description || DEFAULT_TOUR_SERVICE_DESCRIPTION : ''),
               hsnSac: prod.hsnSac,
               unit: prod.unit,
               unitPrice: prod.sellingPrice,
               gstRate: prod.gstRate,
               taxTreatment: prod.taxPreference,
-              discountType: prod.defaultDiscountPercent > 0 ? 'PERCENT' : 'NONE',
-              discountValue: prod.defaultDiscountPercent,
+              discountType: isTourOperator ? 'NONE' : prod.defaultDiscountPercent > 0 ? 'PERCENT' : 'NONE',
+              discountValue: isTourOperator ? 0 : prod.defaultDiscountPercent,
+              isTaxInclusive: isTourOperator ? true : row.isTaxInclusive,
             }
           : row
       )
     );
+    if (isTourOperator && rowIndex === 0) {
+      setDynamicValues((prev) => (prev.package_name === prod.name ? prev : { ...prev, package_name: prod.name }));
+      clearPackageNameError();
+    }
   };
 
   const buildPayload = () => ({
@@ -538,6 +641,7 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
     additionalCharges,
     dynamicFieldValues: {
       ...dynamicValues,
+      ...(isTourOperator ? { __customInvoiceCode: customInvoiceCode } : {}),
       __taxType: taxType,
       ...(parsedTargetInclusiveTotal !== null && !Number.isNaN(parsedTargetInclusiveTotal)
         ? { __targetInclusiveGrandTotal: parsedTargetInclusiveTotal }
@@ -589,6 +693,16 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
       setFormBannerError('Please fix the highlighted validation errors before continuing.');
       return;
     }
+    if (mode === 'FINAL' && isTourOperator && !/^[A-Z0-9]{3}$/.test(customInvoiceCode)) {
+      setFieldErrors((prev) => ({
+        ...prev,
+        __customInvoiceCode: 'Enter exactly 3 uppercase letters or digits (A–Z, 0–9).',
+      }));
+      setFormBannerError(
+        'Custom Invoice Code (3 Characters) must be exactly 3 characters (A–Z, 0–9) before finalizing.'
+      );
+      return;
+    }
     if (mode === 'FINAL' && items.some((i) => !i.itemName.trim() || i.quantity <= 0)) {
       setFormBannerError('Every invoice line item must have a description and quantity greater than 0.');
       return;
@@ -603,6 +717,10 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
     }
     if (mode === 'FINAL' && settlementStatus === 'PAID' && (!canRecordPayment || !canMarkPaid)) {
       setFormBannerError('You do not have permission to mark invoices as Paid.');
+      return;
+    }
+    if (mode === 'FINAL' && settlementStatus === 'PAID' && resolvedGrandTotal <= 0) {
+      setFormBannerError('Invoice Grand Total must be greater than 0 before marking Paid.');
       return;
     }
     if (
@@ -624,6 +742,7 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
           paymentMethod: settlementMethod,
           transactionReference: settlementReference.trim() || undefined,
           paymentDate: invoiceDate,
+          ...(isTourOperator ? { customInvoiceCode } : {}),
         });
       }
     } catch (err) {
@@ -840,6 +959,82 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
                   Invoice Header & Customer Autofill ({template.name} v{template.versionNumber})
                 </Typography>
                 <Grid container spacing={2}>
+                  {isTourOperator && (
+                    <>
+                      <Grid size={{ xs: 12, sm: 4 }}>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          label="Fixed Invoice Prefix"
+                          value={TOUR_FIXED_INVOICE_PREFIX}
+                          InputProps={{ readOnly: true }}
+                          helperText="Fixed prefix (cannot be edited)"
+                          sx={{
+                            '& .MuiInputBase-input': { fontWeight: 700, color: 'text.primary' },
+                          }}
+                        />
+                      </Grid>
+                      <Grid size={{ xs: 12, sm: 4 }}>
+                        <TextField
+                          fullWidth
+                          required
+                          size="small"
+                          label="Custom Invoice Code (3 Characters)"
+                          placeholder="e.g., ABC"
+                          disabled={previewOnly || Boolean(initialInvoice?.invoiceNumber)}
+                          value={customInvoiceCode}
+                          error={Boolean(fieldErrors.__customInvoiceCode)}
+                          helperText={
+                            fieldErrors.__customInvoiceCode ||
+                            'Enter 3 letters/digits (A–Z, 0–9)'
+                          }
+                          inputProps={{
+                            maxLength: 3,
+                            style: {
+                              textTransform: 'uppercase',
+                              letterSpacing: '0.08em',
+                              fontWeight: 700,
+                            },
+                          }}
+                          onChange={(e) => {
+                            const cleaned = e.target.value
+                              .toUpperCase()
+                              .replace(/[^A-Z0-9]/g, '')
+                              .slice(0, 3);
+                            setCustomInvoiceCode(cleaned);
+                            if (fieldErrors.__customInvoiceCode) {
+                              setFieldErrors((prev) => {
+                                const next = { ...prev };
+                                delete next.__customInvoiceCode;
+                                return next;
+                              });
+                            }
+                          }}
+                        />
+                      </Grid>
+                      <Grid size={{ xs: 12, sm: 4 }}>
+                        <Box
+                          sx={{
+                            px: 1.5,
+                            py: 0.75,
+                            borderRadius: 1,
+                            border: '1px solid',
+                            borderColor: 'divider',
+                            bgcolor: (t) =>
+                              t.palette.mode === 'dark' ? 'rgba(255,255,255,0.03)' : '#F8FAFC',
+                          }}
+                        >
+                          <Typography variant="caption" color="text.secondary" display="block">
+                            Generated Invoice Number
+                          </Typography>
+                          <Typography variant="subtitle2" fontWeight={800} color="primary">
+                            {initialInvoice?.invoiceNumber ||
+                              `${TOUR_FIXED_INVOICE_PREFIX}${customInvoiceCode || '___'}`}
+                          </Typography>
+                        </Box>
+                      </Grid>
+                    </>
+                  )}
                   <Grid size={{ xs: 12, sm: 6 }}>
                     <TextField
                       select
@@ -1127,7 +1322,9 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
                                   handleCalculationModeChange(e.target.value as 'EXCLUSIVE' | 'INCLUSIVE')
                                 }
                               >
-                                <MenuItem value="EXCLUSIVE">GST Exclusive (Add GST on Rate)</MenuItem>
+                                {!isTourOperator && (
+                                  <MenuItem value="EXCLUSIVE">GST Exclusive (Add GST on Rate)</MenuItem>
+                                )}
                                 <MenuItem value="INCLUSIVE">GST Inclusive (Extract GST from Final Amount)</MenuItem>
                               </TextField>
                             </Grid>
@@ -1184,6 +1381,456 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
                           </Grid>
                         </Box>
                       )}
+                      {isTourOperator ? (
+                        isCompactViewport ? (
+                          <Stack spacing={1.5}>
+                            {items.map((row, idx) => {
+                              const calcRow = calculation.items[idx];
+                              const matchedProduct = activeProducts.find((p) => p.id === row.productId) ?? null;
+                              return (
+                                <Box
+                                  key={row.id}
+                                  sx={{
+                                    p: 1.5,
+                                    borderRadius: 1.5,
+                                    border: '1px solid',
+                                    borderColor: 'divider',
+                                    bgcolor: (t) =>
+                                      t.palette.mode === 'dark' ? 'rgba(255,255,255,0.02)' : '#FAFBFC',
+                                  }}
+                                >
+                                  <Stack direction="row" justifyContent="space-between" alignItems="center" mb={1}>
+                                    <Typography variant="caption" fontWeight={700} color="text.secondary">
+                                      Service Row #{idx + 1}
+                                    </Typography>
+                                    <IconButton
+                                      size="small"
+                                      color="error"
+                                      disabled={items.length <= 1 || previewOnly}
+                                      onClick={() => {
+                                        const nextItems = items.filter((_, i) => i !== idx);
+                                        setItems(nextItems);
+                                        if (idx === 0 && nextItems[0]) {
+                                          setDynamicValues((prev) => ({
+                                            ...prev,
+                                            package_name: nextItems[0].itemName,
+                                          }));
+                                        }
+                                      }}
+                                      aria-label="Remove item row"
+                                    >
+                                      <DeleteOutlineIcon fontSize="small" />
+                                    </IconButton>
+                                  </Stack>
+                                  <Grid container spacing={1.25}>
+                                    <Grid size={{ xs: 12 }}>
+                                      <Autocomplete
+                                        freeSolo
+                                        forcePopupIcon
+                                        size="small"
+                                        fullWidth
+                                        disabled={previewOnly}
+                                        options={activeProducts}
+                                        getOptionLabel={(opt) => (typeof opt === 'string' ? opt : opt.name)}
+                                        isOptionEqualToValue={(opt, val) =>
+                                          typeof val === 'string' ? opt.name === val : opt.id === val.id
+                                        }
+                                        value={matchedProduct ?? row.itemName}
+                                        inputValue={row.itemName}
+                                        onChange={(_e, newVal) => {
+                                          if (typeof newVal === 'string') {
+                                            handleItemNameChange(idx, newVal);
+                                          } else if (newVal) {
+                                            handleProductSelect(idx, newVal.id);
+                                          } else {
+                                            handleItemNameChange(idx, '');
+                                          }
+                                        }}
+                                        onInputChange={(_e, newInputValue, reason) => {
+                                          if (reason === 'input' || reason === 'clear') {
+                                            handleItemNameChange(idx, newInputValue);
+                                          }
+                                        }}
+                                        renderOption={(props, option) => (
+                                          <li {...props} key={option.id}>
+                                            {option.name}
+                                          </li>
+                                        )}
+                                        renderInput={(params) => (
+                                          <TextField
+                                            {...params}
+                                            label="Product / Service"
+                                            multiline
+                                            minRows={1}
+                                            maxRows={4}
+                                            placeholder="Item name"
+                                          />
+                                        )}
+                                      />
+                                    </Grid>
+                                    <Grid size={{ xs: 12 }}>
+                                      <TextField
+                                        size="small"
+                                        fullWidth
+                                        multiline
+                                        minRows={1}
+                                        maxRows={4}
+                                        label="Description"
+                                        disabled={previewOnly}
+                                        placeholder="Detailed description / itinerary (optional)"
+                                        value={row.description || ''}
+                                        onChange={(e) =>
+                                          setItems((prev) =>
+                                            prev.map((r, i) =>
+                                              i === idx ? { ...r, description: e.target.value } : r
+                                            )
+                                          )
+                                        }
+                                      />
+                                    </Grid>
+                                    <Grid size={{ xs: 6 }}>
+                                      <TextField
+                                        size="small"
+                                        fullWidth
+                                        label="HSN/SAC"
+                                        disabled={previewOnly}
+                                        value={row.hsnSac}
+                                        onChange={(e) =>
+                                          setItems((prev) =>
+                                            prev.map((r, i) =>
+                                              i === idx ? { ...r, hsnSac: e.target.value } : r
+                                            )
+                                          )
+                                        }
+                                      />
+                                    </Grid>
+                                    <Grid size={{ xs: 6 }}>
+                                      <TextField
+                                        size="small"
+                                        fullWidth
+                                        type="number"
+                                        label="Qty"
+                                        disabled={previewOnly}
+                                        inputProps={{ min: 0.01, step: 'any' }}
+                                        value={row.quantity}
+                                        onChange={(e) =>
+                                          setItems((prev) =>
+                                            prev.map((r, i) =>
+                                              i === idx ? { ...r, quantity: Number(e.target.value) || 0 } : r
+                                            )
+                                          )
+                                        }
+                                      />
+                                    </Grid>
+                                    <Grid size={{ xs: 6 }}>
+                                      <TextField
+                                        size="small"
+                                        fullWidth
+                                        type="number"
+                                        label="Amount (Incl. GST)"
+                                        disabled={previewOnly}
+                                        inputProps={{ min: 0, step: 'any' }}
+                                        value={row.unitPrice}
+                                        onChange={(e) =>
+                                          setItems((prev) =>
+                                            prev.map((r, i) =>
+                                              i === idx ? { ...r, unitPrice: Number(e.target.value) || 0 } : r
+                                            )
+                                          )
+                                        }
+                                      />
+                                    </Grid>
+                                    <Grid size={{ xs: 6 }}>
+                                      <TextField
+                                        select
+                                        size="small"
+                                        fullWidth
+                                        label="GST %"
+                                        disabled={previewOnly}
+                                        value={row.gstRate}
+                                        onChange={(e) =>
+                                          setItems((prev) =>
+                                            prev.map((r, i) =>
+                                              i === idx ? { ...r, gstRate: Number(e.target.value) } : r
+                                            )
+                                          )
+                                        }
+                                      >
+                                        {GST_RATES.map((rate) => (
+                                          <MenuItem key={rate} value={rate}>
+                                            {rate}%
+                                          </MenuItem>
+                                        ))}
+                                      </TextField>
+                                    </Grid>
+                                    <Grid size={{ xs: 12 }}>
+                                      <Stack direction="row" justifyContent="space-between" alignItems="center" pt={0.5}>
+                                        <Typography variant="caption" color="text.secondary">
+                                          Taxable: {formatCurrency(calcRow?.taxableAmount ?? 0, currencyCode)} (GST Incl.)
+                                        </Typography>
+                                        <Typography variant="subtitle2" fontWeight={700}>
+                                          Line Total: {formatCurrency(calcRow?.lineTotal ?? 0, currencyCode)}
+                                        </Typography>
+                                      </Stack>
+                                    </Grid>
+                                  </Grid>
+                                </Box>
+                              );
+                            })}
+                          </Stack>
+                        ) : (
+                          <TableContainer sx={{ overflowX: 'visible' }}>
+                            <Table
+                              size="small"
+                              sx={{
+                                width: '100%',
+                                tableLayout: 'fixed',
+                                '& th, & td': {
+                                  px: 0.6,
+                                  py: 1,
+                                  verticalAlign: 'top',
+                                },
+                                '& th:first-of-type, & td:first-of-type': { pl: 0 },
+                                '& th:last-of-type, & td:last-of-type': { pr: 0 },
+                              }}
+                            >
+                              <TableHead>
+                                <TableRow>
+                                  <TableCell sx={{ width: '25%' }}>Product / Service</TableCell>
+                                  <TableCell sx={{ width: '21%' }}>Description</TableCell>
+                                  <TableCell sx={{ width: '11%' }}>HSN/SAC</TableCell>
+                                  <TableCell sx={{ width: '8%' }}>Qty</TableCell>
+                                  <TableCell sx={{ width: '14%' }}>Amount (Incl. GST)</TableCell>
+                                  {template.supportsGst && <TableCell sx={{ width: '9%' }}>GST %</TableCell>}
+                                  <TableCell align="right" sx={{ width: '12%' }}>
+                                    Line Total
+                                  </TableCell>
+                                  <TableCell sx={{ width: 34 }} />
+                                </TableRow>
+                              </TableHead>
+                              <TableBody>
+                                {items.map((row, idx) => {
+                                  const calcRow = calculation.items[idx];
+                                  const matchedProduct =
+                                    activeProducts.find((p) => p.id === row.productId) ?? null;
+                                  return (
+                                    <TableRow key={row.id}>
+                                      <TableCell>
+                                        <Autocomplete
+                                          freeSolo
+                                          forcePopupIcon
+                                          size="small"
+                                          fullWidth
+                                          disabled={previewOnly}
+                                          options={activeProducts}
+                                          getOptionLabel={(opt) => (typeof opt === 'string' ? opt : opt.name)}
+                                          isOptionEqualToValue={(opt, val) =>
+                                            typeof val === 'string' ? opt.name === val : opt.id === val.id
+                                          }
+                                          value={matchedProduct ?? row.itemName}
+                                          inputValue={row.itemName}
+                                          onChange={(_e, newVal) => {
+                                            if (typeof newVal === 'string') {
+                                              handleItemNameChange(idx, newVal);
+                                            } else if (newVal) {
+                                              handleProductSelect(idx, newVal.id);
+                                            } else {
+                                              handleItemNameChange(idx, '');
+                                            }
+                                          }}
+                                          onInputChange={(_e, newInputValue, reason) => {
+                                            if (reason === 'input' || reason === 'clear') {
+                                              handleItemNameChange(idx, newInputValue);
+                                            }
+                                          }}
+                                          renderOption={(props, option) => (
+                                            <li {...props} key={option.id}>
+                                              {option.name}
+                                            </li>
+                                          )}
+                                          renderInput={(params) => (
+                                            <TextField
+                                              {...params}
+                                              multiline
+                                              minRows={1}
+                                              maxRows={4}
+                                              placeholder="Item name"
+                                              sx={{
+                                                '& .MuiOutlinedInput-root': {
+                                                  py: '4px',
+                                                  pl: '8px',
+                                                  pr: '26px',
+                                                },
+                                                '& .MuiInputBase-input': {
+                                                  fontSize: '0.82rem',
+                                                  lineHeight: 1.35,
+                                                  whiteSpace: 'pre-wrap',
+                                                  wordBreak: 'break-word',
+                                                },
+                                              }}
+                                            />
+                                          )}
+                                        />
+                                      </TableCell>
+                                      <TableCell>
+                                        <TextField
+                                          size="small"
+                                          fullWidth
+                                          multiline
+                                          minRows={1}
+                                          maxRows={4}
+                                          disabled={previewOnly}
+                                          placeholder="Detailed description / itinerary (optional)"
+                                          value={row.description || ''}
+                                          onChange={(e) =>
+                                            setItems((prev) =>
+                                              prev.map((r, i) =>
+                                                i === idx ? { ...r, description: e.target.value } : r
+                                              )
+                                            )
+                                          }
+                                          sx={{
+                                            '& .MuiOutlinedInput-root': { py: '4px', px: '8px' },
+                                            '& .MuiInputBase-input': {
+                                              fontSize: '0.82rem',
+                                              lineHeight: 1.35,
+                                              whiteSpace: 'pre-wrap',
+                                              wordBreak: 'break-word',
+                                            },
+                                          }}
+                                        />
+                                      </TableCell>
+                                      <TableCell>
+                                        <TextField
+                                          size="small"
+                                          fullWidth
+                                          disabled={previewOnly}
+                                          value={row.hsnSac}
+                                          onChange={(e) =>
+                                            setItems((prev) =>
+                                              prev.map((r, i) =>
+                                                i === idx ? { ...r, hsnSac: e.target.value } : r
+                                              )
+                                            )
+                                          }
+                                          sx={{ '& .MuiInputBase-input': { px: 0.75, fontSize: '0.82rem' } }}
+                                        />
+                                      </TableCell>
+                                      <TableCell>
+                                        <TextField
+                                          size="small"
+                                          fullWidth
+                                          type="number"
+                                          disabled={previewOnly}
+                                          inputProps={{ min: 0.01, step: 'any' }}
+                                          value={row.quantity}
+                                          onChange={(e) =>
+                                            setItems((prev) =>
+                                              prev.map((r, i) =>
+                                                i === idx
+                                                  ? { ...r, quantity: Number(e.target.value) || 0 }
+                                                  : r
+                                              )
+                                            )
+                                          }
+                                          sx={{ '& .MuiInputBase-input': { px: 0.75, fontSize: '0.82rem' } }}
+                                        />
+                                      </TableCell>
+                                      <TableCell>
+                                        <TextField
+                                          size="small"
+                                          fullWidth
+                                          type="number"
+                                          disabled={previewOnly}
+                                          inputProps={{ min: 0, step: 'any' }}
+                                          value={row.unitPrice}
+                                          onChange={(e) =>
+                                            setItems((prev) =>
+                                              prev.map((r, i) =>
+                                                i === idx
+                                                  ? { ...r, unitPrice: Number(e.target.value) || 0 }
+                                                  : r
+                                              )
+                                            )
+                                          }
+                                          sx={{ '& .MuiInputBase-input': { px: 0.75, fontSize: '0.82rem' } }}
+                                        />
+                                      </TableCell>
+                                      {template.supportsGst && (
+                                        <TableCell>
+                                          <Stack spacing={0.25}>
+                                            <TextField
+                                              select
+                                              size="small"
+                                              fullWidth
+                                              disabled={previewOnly}
+                                              value={row.gstRate}
+                                              onChange={(e) =>
+                                                setItems((prev) =>
+                                                  prev.map((r, i) =>
+                                                    i === idx
+                                                      ? { ...r, gstRate: Number(e.target.value) }
+                                                      : r
+                                                  )
+                                                )
+                                              }
+                                              sx={{ '& .MuiSelect-select': { px: 0.75, fontSize: '0.82rem' } }}
+                                            >
+                                              {GST_RATES.map((rate) => (
+                                                <MenuItem key={rate} value={rate}>
+                                                  {rate}%
+                                                </MenuItem>
+                                              ))}
+                                            </TextField>
+                                            <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.68rem', pl: 0.25 }}>
+                                              Incl.
+                                            </Typography>
+                                          </Stack>
+                                        </TableCell>
+                                      )}
+                                      <TableCell align="right" sx={{ fontWeight: 600 }}>
+                                        <Box sx={{ fontSize: '0.82rem', wordBreak: 'break-word' }}>
+                                          {formatCurrency(calcRow?.lineTotal ?? 0, currencyCode)}
+                                        </Box>
+                                        {template.supportsGst && (
+                                          <Typography
+                                            variant="caption"
+                                            color="text.secondary"
+                                            display="block"
+                                            sx={{ fontSize: '0.68rem', lineHeight: 1.2 }}
+                                          >
+                                            Taxable: {formatCurrency(calcRow?.taxableAmount ?? 0, currencyCode)}
+                                          </Typography>
+                                        )}
+                                      </TableCell>
+                                      <TableCell align="center">
+                                        <IconButton
+                                          size="small"
+                                          color="error"
+                                          disabled={items.length <= 1 || previewOnly}
+                                          onClick={() => {
+                                            const nextItems = items.filter((_, i) => i !== idx);
+                                            setItems(nextItems);
+                                            if (idx === 0 && nextItems[0]) {
+                                              setDynamicValues((prev) => ({
+                                                ...prev,
+                                                package_name: nextItems[0].itemName,
+                                              }));
+                                            }
+                                          }}
+                                          aria-label="Remove item row"
+                                        >
+                                          <DeleteOutlineIcon fontSize="small" />
+                                        </IconButton>
+                                      </TableCell>
+                                    </TableRow>
+                                  );
+                                })}
+                              </TableBody>
+                            </Table>
+                          </TableContainer>
+                        )
+                      ) : (
                       <TableContainer>
                         <Table size="small">
                           <TableHead>
@@ -1394,6 +2041,7 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
                           </TableBody>
                         </Table>
                       </TableContainer>
+                      )}
                     </CardContent>
                   </Card>
                 );
@@ -1439,19 +2087,21 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
                       disabled={previewOnly}
                       value={settlementStatus}
                       onChange={(e) => {
-                        const next = e.target.value as 'UNPAID' | 'PAID' | 'PARTIALLY_PAID';
+                        const next = (isTourOperator ? 'PAID' : e.target.value) as 'UNPAID' | 'PAID' | 'PARTIALLY_PAID';
                         setSettlementStatus(next);
                         if (next === 'PAID') setSettlementAmount(resolvedGrandTotal);
                         else if (next === 'UNPAID') setSettlementAmount(0);
                       }}
                     >
-                      <MenuItem value="UNPAID">Unpaid (Due)</MenuItem>
+                      {!isTourOperator && <MenuItem value="UNPAID">Unpaid (Due)</MenuItem>}
                       <MenuItem value="PAID" disabled={!canRecordPayment || !canMarkPaid}>
                         Paid (Full Settlement)
                       </MenuItem>
-                      <MenuItem value="PARTIALLY_PAID" disabled={!canRecordPayment || !canRecordPartialPayment}>
-                        Partially Paid
-                      </MenuItem>
+                      {!isTourOperator && (
+                        <MenuItem value="PARTIALLY_PAID" disabled={!canRecordPayment || !canRecordPartialPayment}>
+                          Partially Paid
+                        </MenuItem>
+                      )}
                     </TextField>
                   </Grid>
 
@@ -1723,7 +2373,12 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
             template={template}
             company={company}
             customer={selectedCustomer}
-            invoiceNumber={initialInvoice?.invoiceNumber ?? null}
+            invoiceNumber={
+              initialInvoice?.invoiceNumber ??
+              (isTourOperator && /^[A-Z0-9]{3}$/.test(customInvoiceCode)
+                ? `${TOUR_FIXED_INVOICE_PREFIX}${customInvoiceCode}`
+                : null)
+            }
             invoiceDate={invoiceDate}
             dueDate={dueDate}
             placeOfSupplyCode={placeOfSupplyCode}
