@@ -157,8 +157,8 @@ export const AppShell: React.FC = () => {
       );
 
     quickTemplates
-      .filter((t) => t.code === 'TOUR_OPERATOR_GST_V1' && t.name.toLowerCase().includes(q))
-      .slice(0, 2)
+      .filter((t) => t.status === 'PUBLISHED' && t.name.toLowerCase().includes(q))
+      .slice(0, 3)
       .forEach((t) =>
         results.push({ kind: 'Template', label: t.name, sub: t.status, to: '/templates' })
       );

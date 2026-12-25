@@ -11,6 +11,7 @@ export const INDIAN_STATES: Array<{ code: string; name: string; isUt?: boolean }
   { code: '29', name: 'Karnataka' },
   { code: '32', name: 'Kerala' },
   { code: '33', name: 'Tamil Nadu' },
+  { code: '35', name: 'Andaman and Nicobar Islands', isUt: true },
   { code: '36', name: 'Telangana' },
   { code: '37', name: 'Andhra Pradesh' },
 ];

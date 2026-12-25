@@ -10,6 +10,7 @@ import { companyService, TOUR_OPERATOR_SEQUENCE_KEY } from '../company/company.s
 import { fileService } from '../files/file.service.js';
 import { formatAddressParts } from '../invoices/invoice.service.js';
 import { logger } from '../../shared/logger.js';
+import { compileAndamanInvoiceHtml } from './andamanPdfTemplate.js';
 
 function escapeHtml(val: unknown): string {
   return String(val ?? '')
@@ -245,6 +246,33 @@ export const pdfService = {
     const bankDetails = (companySnap.bankDetails as Record<string, unknown>) || {};
 
     const isTourOperator = inv.template.code === TOUR_OPERATOR_SEQUENCE_KEY;
+    const isAndamanTour = inv.template.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1';
+    const hasInclusiveItems = inv.items.some((i) => Boolean(i.isTaxInclusive));
+    const displayCompanyBrand = isAndamanTour ? 'VEDAGNA HOLIDAYS & TOURS' : companyName;
+    const displayCompanySub = isAndamanTour
+      ? `${companyName} – Guntur, Andhra Pradesh, India`
+      : '';
+    const amountWordsRaw = String(inv.snapshot?.amountInWords || breakdown.amountInWords || '');
+    const displayAmountWords =
+      isAndamanTour && hasInclusiveItems && amountWordsRaw && !amountWordsRaw.toLowerCase().includes('gst included')
+        ? `${amountWordsRaw} (GST included).`
+        : amountWordsRaw;
+    const recordedRefs = (inv.payments || [])
+      .map((p) => p.transactionReference)
+      .filter((r): r is string => Boolean(r && r.trim()));
+    const dynamicRefs = String(dynamicValues.transaction_references || '')
+      .split(/[\n,]+/)
+      .map((r) => r.trim())
+      .filter(Boolean);
+    const allTransactionRefs = Array.from(new Set([...recordedRefs, ...dynamicRefs]));
+    const andamanPaymentChannel = String(
+      inv.payments?.[0]?.paymentMethod || dynamicValues.payment_channel || ''
+    );
+    const andamanSettlementBank = String(dynamicValues.settlement_bank_account || '');
+    const andamanBookingRef = String(dynamicValues.booking_reference || '');
+    const andamanDays = dynamicValues.number_of_days !== undefined && dynamicValues.number_of_days !== ''
+      ? String(dynamicValues.number_of_days)
+      : '';
     // Determine dynamic columns configured on template repeater field
     const repeaterField = inv.templateVersion.fields.find((f) => f.fieldType === 'repeater');
     const rawCols = Array.isArray(repeaterField?.repeaterColumns)
@@ -252,7 +280,10 @@ export const pdfService = {
       : [];
     const configuredPdfCols = rawCols.some((c) => c.showInPdf !== undefined)
       ? rawCols.filter(
-          (c) => c.showInPdf !== false && c.key !== 'productId' && (!isTourOperator || c.key !== 'discountValue')
+          (c) =>
+            c.showInPdf !== false &&
+            c.key !== 'productId' &&
+            ((!isTourOperator && !isAndamanTour) || c.key !== 'discountValue')
         )
       : null;
 
@@ -332,6 +363,11 @@ export const pdfService = {
     for (const dp of dynamicPanels) {
       for (const k of dp.mappedFieldKeys ?? []) panelKeySet.add(k);
     }
+    if (isAndamanTour) {
+      panelKeySet.add('payment_channel');
+      panelKeySet.add('settlement_bank_account');
+      panelKeySet.add('transaction_references');
+    }
 
     const dynamicPanelsHtml = dynamicPanels
       .map((panel) => {
@@ -348,18 +384,31 @@ export const pdfService = {
                 : f.fieldType === 'date'
                 ? formatPdfDate(raw)
                 : escapeHtml(raw);
-            if (i === 0 && f.fieldType === 'text') {
+            if (f.fieldType === 'textarea') {
+              return `<div class="kv-line" style="margin-top:3px"><span>${escapeHtml(f.label)}:</span> <span style="white-space:pre-wrap;overflow-wrap:anywhere"><strong>${disp}</strong></span></div>`;
+            }
+            if (i === 0 && f.fieldType === 'text' && !isAndamanTour) {
               return `<div style="font-weight:700;font-size:11.5px;color:#0f172a;margin-bottom:4px">${disp}</div>`;
             }
             return `<div class="kv-line">${escapeHtml(f.label)}: <strong>${disp}</strong></div>`;
           })
+          .filter(Boolean)
           .join('');
-        return `<div class="box">
+        if (isAndamanTour && !itemsHtml) return '';
+        const isFullWidth = isAndamanTour && (panel as { widthPercent?: number }).widthPercent === 100;
+        return `<div class="${isFullWidth ? 'panel-muted' : 'box'}" style="${isFullWidth ? 'margin-bottom:14px;padding:10px 14px' : ''}">
           <div class="panel-heading">${escapeHtml(panel.customText || panel.label)}</div>
           ${itemsHtml}
         </div>`;
       })
-      .join('');
+      .filter(Boolean);
+
+    const dynamicBodySidePanelsHtml = isAndamanTour
+      ? dynamicPanelsHtml.filter((h) => !h.includes('margin-bottom:14px;padding:10px 14px')).join('')
+      : dynamicPanelsHtml.join('');
+    const dynamicBodyFullPanelsHtml = isAndamanTour
+      ? dynamicPanelsHtml.filter((h) => h.includes('margin-bottom:14px;padding:10px 14px')).join('')
+      : '';
 
     const extraPdfFieldsHtml = inv.templateVersion.fields
       .filter(
@@ -396,6 +445,76 @@ export const pdfService = {
       customCust?.city
     );
     const formattedCompanyAddr = formatAddressLine(companySnap.address, companySnap.stateName, companySnap.pinCode);
+
+    if (inv.template.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1') {
+      const andamanHtml = compileAndamanInvoiceHtml({
+        invoiceNumber: inv.invoiceNumber || 'DRAFT',
+        invoiceDateFormatted: formatPdfDate(inv.invoiceDate),
+        placeOfSupplyLabel: posLabel,
+        currencyCode: inv.currencyCode,
+        paymentStatus: inv.paymentStatus,
+        paidAmount: paidAmountNum,
+        outstandingAmount: outstandingNum,
+        notes: inv.notes || undefined,
+        termsAndConditions: inv.termsAndConditions || undefined,
+        company: {
+          companyName: String(companySnap.companyName || 'Vedagna Info Solutions'),
+          registeredName: companyName,
+          address: formattedCompanyAddr || String(companySnap.address || ''),
+          gstin: String(companySnap.gstin || ''),
+          pan: String(companySnap.pan || ''),
+          email: String(companySnap.email || ''),
+          phone: String(companySnap.phone || ''),
+          upiId,
+          signatoryName: String(companySnap.signatoryName || 'Authorized Signatory'),
+          logoDataUrl: logoDataUrl || undefined,
+          signatureDataUrl: signatureDataUrl || undefined,
+          bankName: String(bankDetails.bankName || ''),
+          accountName: String(bankDetails.accountName || ''),
+          accountNumberMasked: String(bankDetails.accountNumberMasked || ''),
+          ifsc: String(bankDetails.ifsc || ''),
+          branch: String(bankDetails.branch || ''),
+        },
+        customer: {
+          name: String(customerSnap.name || 'Customer'),
+          address: formattedCustomerAddr || String(customerSnap.billingAddress || ''),
+          mobileNumber: String(customerSnap.mobileNumber || ''),
+          email: String(customerSnap.email || ''),
+          gstin: customerGstin,
+        },
+        dynamicValues,
+        items: inv.items.map((item) => ({
+          itemName: item.itemName,
+          description: item.description,
+          hsnSac: item.hsnSac,
+          quantity: Number(item.quantity),
+          unit: item.unit,
+          unitPrice: Number(item.unitPrice),
+          gstRate: Number(item.gstRate),
+          isTaxInclusive: Boolean(item.isTaxInclusive),
+          taxableAmount: Number(item.taxableAmount),
+          lineTotal: Number(item.lineTotal),
+        })),
+        breakdown: {
+          subtotalAmount: String(breakdown.subtotalAmount || '0.00'),
+          taxableAmount: String(breakdown.taxableAmount || '0.00'),
+          cgstAmount: String(breakdown.cgstAmount || '0.00'),
+          sgstAmount: String(breakdown.sgstAmount || '0.00'),
+          utgstAmount: String(breakdown.utgstAmount || '0.00'),
+          igstAmount: String(breakdown.igstAmount || '0.00'),
+          totalTaxAmount: String(breakdown.totalTaxAmount || '0.00'),
+          grandTotal: String(breakdown.grandTotal || '0.00'),
+          amountInWords: String(inv.snapshot?.amountInWords || breakdown.amountInWords || ''),
+        },
+        recordedPayments: (inv.payments || []).map((p) => ({
+          paymentMethod: p.paymentMethod,
+          transactionReference: p.transactionReference,
+          amount: Number(p.amount),
+        })),
+      });
+      const safeFileName = `${(inv.invoiceNumber || `draft-${inv.id}`).replace(/[^a-zA-Z0-9_-]/g, '-')}.pdf`;
+      return { html: andamanHtml, paperSize: 'A4', safeFileName };
+    }
 
     const html = `<!doctype html>
 <html>
@@ -447,7 +566,7 @@ export const pdfService = {
               ? `<img src="${logoDataUrl}" alt="Logo" style="width:42px;height:42px;object-fit:contain;border-radius:6px" />`
               : `<div class="logo-box"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 10v7h3v-7H4zm6 0v7h3v-7h-3zM2 22h19v-3H2v3zm14-12v7h3v-7h-3zm-4.5-9L2 6v2h19V6l-9.5-5z"/></svg></div>`
           ) : ''}
-          <div class="brand">${escapeHtml(companyName)}</div>
+          <div class="brand">${escapeHtml(displayCompanyBrand)}${displayCompanySub ? `<div style="font-size:10px;font-weight:600;color:#475569;margin-top:2px">${escapeHtml(displayCompanySub)}</div>` : ''}</div>
         </div>
         ${formattedCompanyAddr ? `<div class="company-address">${escapeHtml(formattedCompanyAddr)}</div>` : ''}
         <div class="company-meta-grid">
@@ -470,7 +589,9 @@ export const pdfService = {
         <div style="margin-top:4px">
           <div class="muted">Invoice No:</div>
           <div style="font-size:12.5px;font-weight:800;color:#0f172a;margin-bottom:3px">${escapeHtml(inv.invoiceNumber || 'DRAFT')}</div>
+          ${isAndamanTour && andamanBookingRef ? `<div class="kv-line">Booking Ref: <strong>${escapeHtml(andamanBookingRef)}</strong></div>` : ''}
           <div class="kv-line">Invoice Date: <strong>${formatPdfDate(inv.invoiceDate)}</strong></div>
+          ${isAndamanTour && andamanDays ? `<div class="kv-line">Number of Days: <strong>${escapeHtml(andamanDays)}</strong></div>` : ''}
           <div class="kv-line">Place of Supply: <strong>${escapeHtml(posLabel)}</strong></div>
           ${inv.isReverseCharge ? '<div style="color:#dc2626;font-weight:700">Reverse Charge: YES</div>' : ''}
         </div>
@@ -488,7 +609,7 @@ export const pdfService = {
       ${customerGstin ? `<div class="kv-line" style="color:${accent};font-weight:600">GSTIN: ${escapeHtml(customerGstin)}</div>` : ''}
       ${dynamicValues.shipping_address ? `<div class="kv-line"><strong>Ship To:</strong> ${escapeHtml(dynamicValues.shipping_address)}</div>` : ''}
     </div>` : ''}
-    ${dynamicPanelsHtml}
+    ${dynamicBodySidePanelsHtml}
     ${!isHeaderMeta && isBlockVisible('INVOICE_METADATA') ? `<div class="box right">
       <div><strong>Invoice No:</strong> ${escapeHtml(inv.invoiceNumber || 'DRAFT')}</div>
       <div><strong>Invoice Date:</strong> ${formatPdfDate(inv.invoiceDate)}</div>
@@ -497,6 +618,8 @@ export const pdfService = {
       ${inv.isReverseCharge ? '<div style="color:#dc2626;font-weight:700">Reverse Charge: YES</div>' : ''}
     </div>` : ''}
   </div>
+
+  ${dynamicBodyFullPanelsHtml}
 
   ${extraPdfFieldsHtml ? `<div class="panel-muted" style="display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;padding:8px 12px">${extraPdfFieldsHtml}</div>` : ''}
 
@@ -518,27 +641,32 @@ export const pdfService = {
         ${upiId ? `<div class="kv-line">UPI VPA: <strong>${escapeHtml(upiId)}</strong></div>` : ''}
         ${isAccentPayment ? `
           <div style="border-top:1px solid #a7f3d0;margin-top:8px;padding-top:6px">
-            <div style="font-weight:700;color:#065f46;font-size:10px">Payment Reconciliation:</div>
-            ${reconChannel && inv.paymentStatus !== 'UNPAID' ? `<div class="kv-line">Channel: <strong>${escapeHtml(reconChannel)}</strong></div>` : ''}
+            <div style="font-weight:700;color:#065f46;font-size:10px">${isAndamanTour ? 'Payment Information:' : 'Payment Reconciliation:'}</div>
+            ${isAndamanTour
+              ? `${andamanPaymentChannel ? `<div class="kv-line">Channel: <strong>${escapeHtml(andamanPaymentChannel)}</strong></div>` : ''}
+                 ${andamanSettlementBank ? `<div class="kv-line">Settlement Account: <strong>${escapeHtml(andamanSettlementBank)}</strong></div>` : ''}
+                 ${allTransactionRefs.length > 0 ? `<div class="kv-line" style="overflow-wrap:anywhere">UTR / Ref No(s): <strong>${escapeHtml(allTransactionRefs.join(', '))}</strong></div>` : ''}`
+              : `${reconChannel && inv.paymentStatus !== 'UNPAID' ? `<div class="kv-line">Channel: <strong>${escapeHtml(reconChannel)}</strong></div>` : ''}`}
             <div style="font-weight:800;color:${inv.paymentStatus === 'PAID' ? '#047857' : '#b45309'};margin-top:3px">Status: ${escapeHtml(inv.paymentStatus.replace('_', ' '))}${inv.paymentStatus === 'PAID' ? ' ✓' : ''}</div>
           </div>
         ` : ''}
       </div>
     </div>` : '<div class="box"></div>'}
     ${isBlockVisible('TAX_SUMMARY') ? `<div class="card">
+      ${isAndamanTour && hasInclusiveItems ? `<div class="tot-line"><span>Package Charge (GST Inclusive):</span><span>${formatMoney(breakdown.subtotalAmount, inv.currencyCode)}</span></div>` : ''}
       ${Number(breakdown.discountAmount) > 0 ? `<div class="tot-line"><span>Discount:</span><span>-${formatMoney(breakdown.discountAmount, inv.currencyCode)}</span></div>` : ''}
-      <div class="tot-line"><span>Taxable Subtotal:</span><span>${formatMoney(breakdown.taxableAmount, inv.currencyCode)}</span></div>
-      ${Number(breakdown.cgstAmount) > 0 ? `<div class="tot-line"><span>Central GST (CGST${uniformGstRate ? ` @ ${uniformGstRate / 2}%` : ''}):</span><span>${formatMoney(breakdown.cgstAmount, inv.currencyCode)}</span></div>` : ''}
-      ${Number(breakdown.sgstAmount) > 0 ? `<div class="tot-line"><span>State GST (SGST${uniformGstRate ? ` @ ${uniformGstRate / 2}%` : ''}):</span><span>${formatMoney(breakdown.sgstAmount, inv.currencyCode)}</span></div>` : ''}
+      <div class="tot-line"><span>${isAndamanTour ? 'Taxable Value (before GST):' : 'Taxable Subtotal:'}</span><span>${formatMoney(breakdown.taxableAmount, inv.currencyCode)}</span></div>
+      ${Number(breakdown.cgstAmount) > 0 ? `<div class="tot-line"><span>${isAndamanTour ? `CGST${uniformGstRate ? ` @ ${uniformGstRate / 2}%` : ''}` : `Central GST (CGST${uniformGstRate ? ` @ ${uniformGstRate / 2}%` : ''})`}:</span><span>${formatMoney(breakdown.cgstAmount, inv.currencyCode)}</span></div>` : ''}
+      ${Number(breakdown.sgstAmount) > 0 ? `<div class="tot-line"><span>${isAndamanTour ? `SGST${uniformGstRate ? ` @ ${uniformGstRate / 2}%` : ''}` : `State GST (SGST${uniformGstRate ? ` @ ${uniformGstRate / 2}%` : ''})`}:</span><span>${formatMoney(breakdown.sgstAmount, inv.currencyCode)}</span></div>` : ''}
       ${Number(breakdown.utgstAmount) > 0 ? `<div class="tot-line"><span>UTGST${uniformGstRate ? ` @ ${uniformGstRate / 2}%` : ''}:</span><span>${formatMoney(breakdown.utgstAmount, inv.currencyCode)}</span></div>` : ''}
-      ${Number(breakdown.igstAmount) > 0 ? `<div class="tot-line"><span>Integrated GST (IGST${uniformGstRate ? ` @ ${uniformGstRate}%` : ''}):</span><span>${formatMoney(breakdown.igstAmount, inv.currencyCode)}</span></div>` : ''}
-      <div class="tot-line" style="font-weight:700"><span>Total Tax (${Number(breakdown.igstAmount) > 0 ? 'IGST' : Number(breakdown.utgstAmount) > 0 ? 'CGST+UTGST' : 'CGST+SGST'}${uniformGstRate ? ` ${uniformGstRate}%` : ''}):</span><span>${formatMoney(breakdown.totalTaxAmount, inv.currencyCode)}</span></div>
+      ${Number(breakdown.igstAmount) > 0 ? `<div class="tot-line"><span>${isAndamanTour ? `IGST${uniformGstRate ? ` @ ${uniformGstRate}%` : ''}` : `Integrated GST (IGST${uniformGstRate ? ` @ ${uniformGstRate}%` : ''})`}:</span><span>${formatMoney(breakdown.igstAmount, inv.currencyCode)}</span></div>` : ''}
+      <div class="tot-line" style="font-weight:700"><span>${isAndamanTour ? `Total Tax${uniformGstRate ? ` @ ${uniformGstRate}%` : ''}` : `Total Tax (${Number(breakdown.igstAmount) > 0 ? 'IGST' : Number(breakdown.utgstAmount) > 0 ? 'CGST+UTGST' : 'CGST+SGST'}${uniformGstRate ? ` ${uniformGstRate}%` : ''})`}:</span><span>${formatMoney(breakdown.totalTaxAmount, inv.currencyCode)}</span></div>
       ${Number(breakdown.additionalCharges) > 0 ? `<div class="tot-line"><span>Additional Charges:</span><span>${formatMoney(breakdown.additionalCharges, inv.currencyCode)}</span></div>` : ''}
       <div class="tot-line"><span>Round-off:</span><span>${Number(breakdown.roundingAdjustment) < 0 ? `-${formatMoney(Math.abs(Number(breakdown.roundingAdjustment)), inv.currencyCode)}` : formatMoney(breakdown.roundingAdjustment, inv.currencyCode)}</span></div>
       <div class="tot-line grand"><span>Grand Total (${escapeHtml(inv.currencyCode)}):</span><span>${formatMoney(breakdown.grandTotal, inv.currencyCode)}</span></div>
       <div class="tot-line" style="color:${accent};font-weight:700;margin-top:4px"><span>Amount Paid / Received:</span><span>${formatMoney(paidAmountNum, inv.currencyCode)}</span></div>
       ${outstandingNum > 0 && paidAmountNum > 0 ? `<div class="tot-line" style="color:#b45309;font-weight:700"><span>Outstanding Amount:</span><span>${formatMoney(outstandingNum, inv.currencyCode)}</span></div>` : ''}
-      <div class="muted" style="font-style:italic;margin-top:4px">${escapeHtml(inv.snapshot?.amountInWords || breakdown.amountInWords || '')}</div>
+      <div class="muted" style="font-style:italic;margin-top:4px">${escapeHtml(displayAmountWords)}</div>
     </div>` : ''}
   </div>
 
@@ -548,9 +676,10 @@ export const pdfService = {
       ${isBlockVisible('TERMS_AND_CONDITIONS') ? `<div><strong>${escapeHtml(termsBlock?.customText || 'Terms & Conditions:')}</strong><div class="muted" style="white-space:pre-line;margin-top:2px">${escapeHtml(inv.termsAndConditions || '')}</div></div>` : ''}
     </div>
     ${isBlockVisible('SIGNATURE_AREA') ? `<div class="right" style="min-width:180px">
-      ${signatureDataUrl ? `<img src="${signatureDataUrl}" alt="Signature" style="max-height:38px;margin-bottom:4px" />` : `<div class="muted" style="font-style:italic;margin-bottom:14px">${escapeHtml(sigBlock?.customText || '[Digital Seal & Signature]')}</div>`}
-      <div style="border-top:1px dashed #94a3b8;padding-top:4px"><strong>For ${escapeHtml(companyName)}</strong></div>
+      ${signatureDataUrl ? `<img src="${signatureDataUrl}" alt="Signature" style="max-height:38px;margin-bottom:4px" />` : `<div class="muted" style="${isAndamanTour ? 'height:28px;margin-bottom:4px' : 'font-style:italic;margin-bottom:14px'}">${isAndamanTour ? '' : escapeHtml(sigBlock?.customText || '[Digital Seal & Signature]')}</div>`}
+      <div style="border-top:1px dashed #94a3b8;padding-top:4px"><strong>For ${escapeHtml(isAndamanTour ? 'Vedagna Holidays & Tours' : companyName)}</strong></div>
       <div class="muted">${escapeHtml(companySnap.signatoryName || 'Authorized Signatory')}</div>
+      ${isAndamanTour ? `<div class="muted" style="font-size:9px">Authorized Signature</div>` : ''}
     </div>` : ''}
   </div>
 

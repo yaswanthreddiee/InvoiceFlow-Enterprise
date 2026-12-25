@@ -4,6 +4,7 @@ import { PERMISSION_CATALOG, TEMPLATE_CATEGORY_SEED } from '../src/constants/ind
 import { getPrisma } from '../src/db/prisma.js';
 import { calculationService } from '../src/modules/calculations/calculation.service.js';
 import { hashPassword } from '../src/shared/crypto.js';
+import { ANDAMAN_TEMPLATE_CODE, seedAndamanTemplate } from '../src/modules/templates/andamanTemplateDef.js';
 
 const DEFAULT_PDF_BLOCKS = [
   { id: 'blk_logo', type: 'COMPANY_LOGO', label: 'Company Logo', visible: true, order: 1, zone: 'HEADER', alignment: 'left', widthPercent: 25 },
@@ -24,7 +25,7 @@ export async function archiveObsoleteDemoTemplates(prisma: PrismaClient): Promis
     where: {
       deletedAt: null,
       status: 'PUBLISHED',
-      code: { not: 'TOUR_OPERATOR_GST_V1' },
+      code: { notIn: ['TOUR_OPERATOR_GST_V1', ANDAMAN_TEMPLATE_CODE] },
       OR: [
         { code: { in: ['GST_TAX_B2B_V1', 'SVC_CONSULTING_V1', 'VEDAGNA_TOUR_V1', 'VEDAGNA_GST_V1'] } },
         {
@@ -566,6 +567,9 @@ export async function seedDatabase(prisma: PrismaClient): Promise<void> {
       ],
     });
   }
+
+  // 6d. Vedagna Holidays & Tours – Andaman Tour Tax Invoice (separate reusable template; Kashmir template untouched)
+  await seedAndamanTemplate(prisma, tmId);
 
   // 7. Sample Customers & Products (seed test fixtures in test mode only; keep prod/dev clean)
   if (process.env.NODE_ENV !== 'test') {
