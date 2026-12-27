@@ -121,21 +121,33 @@ export async function closePdfBrowser(): Promise<void> {
   }
 }
 
-export async function renderHtmlToPdfBuffer(html: string, paperSize = 'A4'): Promise<Buffer> {
+export async function renderHtmlToPdfBuffer(
+  html: string,
+  paperSize = 'A4',
+  options?: { hideHeaderFooter?: boolean; marginMm?: { top: number; right: number; bottom: number; left: number } }
+): Promise<Buffer> {
   const browser = await getBrowser();
   const context = await browser.newContext();
   const page = await context.newPage();
   try {
     await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: env.PDF_TIMEOUT_MS });
     const format = paperSize === 'A5' ? 'A5' : paperSize === 'LETTER' ? 'Letter' : 'A4';
+    const m = options?.marginMm;
+    const hideHf = Boolean(options?.hideHeaderFooter);
     const pdfUint8 = await page.pdf({
       format,
       printBackground: true,
-      displayHeaderFooter: true,
-      headerTemplate: '<div></div>',
-      footerTemplate:
-        '<div style="font-size:8px;color:#64748b;width:100%;text-align:right;padding-right:14mm;">Page <span class="pageNumber"></span> of <span class="totalPages"></span></div>',
-      margin: { top: '12mm', right: '12mm', bottom: '16mm', left: '12mm' },
+      displayHeaderFooter: !hideHf,
+      ...(hideHf
+        ? {}
+        : {
+            headerTemplate: '<div></div>',
+            footerTemplate:
+              '<div style="font-size:8px;color:#64748b;width:100%;text-align:right;padding-right:14mm;">Page <span class="pageNumber"></span> of <span class="totalPages"></span></div>',
+          }),
+      margin: m
+        ? { top: `${m.top}mm`, right: `${m.right}mm`, bottom: `${m.bottom}mm`, left: `${m.left}mm` }
+        : { top: '12mm', right: '12mm', bottom: '16mm', left: '12mm' },
     });
     return Buffer.from(pdfUint8);
   } finally {
@@ -447,9 +459,13 @@ export const pdfService = {
     const formattedCompanyAddr = formatAddressLine(companySnap.address, companySnap.stateName, companySnap.pinCode);
 
     if (inv.template.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1') {
+      const invDateRaw = inv.invoiceDate instanceof Date ? inv.invoiceDate : new Date(String(inv.invoiceDate));
+      const fullInvoiceDate = Number.isNaN(invDateRaw.getTime())
+        ? formatPdfDate(inv.invoiceDate)
+        : invDateRaw.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
       const andamanHtml = compileAndamanInvoiceHtml({
         invoiceNumber: inv.invoiceNumber || 'DRAFT',
-        invoiceDateFormatted: formatPdfDate(inv.invoiceDate),
+        invoiceDateFormatted: fullInvoiceDate,
         placeOfSupplyLabel: posLabel,
         currencyCode: inv.currencyCode,
         paymentStatus: inv.paymentStatus,
@@ -477,7 +493,10 @@ export const pdfService = {
         },
         customer: {
           name: String(customerSnap.name || 'Customer'),
-          address: formattedCustomerAddr || String(customerSnap.billingAddress || ''),
+          address: (() => {
+            const rawAddr = String(customerSnap.billingAddress || '').trim();
+            return /\b\d{6}\b/.test(rawAddr) ? rawAddr : formattedCustomerAddr || rawAddr;
+          })(),
           mobileNumber: String(customerSnap.mobileNumber || ''),
           email: String(customerSnap.email || ''),
           gstin: customerGstin,
@@ -697,7 +716,13 @@ export const pdfService = {
     const inv = await prisma.invoice.findUnique({ where: { id: invoiceId } });
     if (!inv) throw new NotFoundError('Invoice not found');
 
+    const isAndamanTemplate =
+      Boolean(inv.templateId) &&
+      (await prisma.template.findUnique({ where: { id: inv.templateId }, select: { code: true } }))?.code ===
+        'VEDAGNA_ANDAMAN_TOUR_GST_V1';
+
     if (
+      !isAndamanTemplate &&
       inv.latestPdfFileId &&
       (inv.documentStatus === 'ISSUED' || inv.documentStatus === 'FINALIZED') &&
       (await fileService.fileExists(inv.latestPdfFileId))
@@ -720,7 +745,13 @@ export const pdfService = {
     const compileMs = performance.now() - compileStart;
 
     const renderStart = performance.now();
-    const buffer = await renderHtmlToPdfBuffer(html, paperSize);
+    const buffer = await renderHtmlToPdfBuffer(
+      html,
+      paperSize,
+      isAndamanTemplate
+        ? { hideHeaderFooter: true, marginMm: { top: 6, right: 6, bottom: 6, left: 6 } }
+        : undefined
+    );
     const renderMs = performance.now() - renderStart;
 
     const storageStart = performance.now();

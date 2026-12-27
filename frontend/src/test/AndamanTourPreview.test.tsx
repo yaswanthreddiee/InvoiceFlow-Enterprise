@@ -97,7 +97,7 @@ describe('Vedagna Holidays & Tours – Andaman Tour Tax Invoice Preview', () => 
 
     expect(screen.getByText('INV-VIS-876718')).toBeInTheDocument();
     expect(screen.getByText('Prudhvi')).toBeInTheDocument();
-    expect(screen.getByText('AV-630079')).toBeInTheDocument();
+    expect(screen.getByText('#AV-630079')).toBeInTheDocument();
     expect(screen.getByText('Package Includes')).toBeInTheDocument();
     expect(screen.getByText('SERVICE DESCRIPTION')).toBeInTheDocument();
     expect(screen.getByText('DAYS')).toBeInTheDocument();
@@ -109,6 +109,6 @@ describe('Vedagna Holidays & Tours – Andaman Tour Tax Invoice Preview', () => 
     expect(screen.getByText('UNPAID')).toBeInTheDocument();
     expect(screen.getByText(/UTR-001, UTR-002/)).toBeInTheDocument();
     expect(screen.getByText(/Rupees Twenty Five Thousand Only \(GST Included\)/)).toBeInTheDocument();
-    expect(screen.getByText('Authorized Signature')).toBeInTheDocument();
+    expect(screen.getByText('Authorised Signature')).toBeInTheDocument();
   });
 });

@@ -37,6 +37,55 @@ function fmtNum(val: unknown): string {
   }).format(Number.isFinite(num) ? num : 0);
 }
 
+function fmtAmountDec(val: unknown): string {
+  const num = Number(val || 0);
+  return new Intl.NumberFormat('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number.isFinite(num) ? num : 0);
+}
+
+function formatPaymentChannelLabel(raw: string): { short: string; sentence: string } {
+  const key = raw.trim().toUpperCase();
+  if (key === 'CREDIT_CARD' || key === 'CARD' || key === 'CC') {
+    return { short: 'Credit Card (CC)', sentence: 'Credit Card (Channel: CC)' };
+  }
+  if (key === 'DEBIT_CARD') return { short: 'Debit Card', sentence: 'Debit Card' };
+  if (key === 'UPI') return { short: 'UPI', sentence: 'UPI' };
+  if (key === 'BANK_TRANSFER' || key === 'NEFT' || key === 'RTGS') {
+    return { short: 'Bank Transfer (NEFT/RTGS)', sentence: 'Bank Transfer (NEFT/RTGS)' };
+  }
+  if (key === 'NET_BANKING') return { short: 'Net Banking', sentence: 'Net Banking' };
+  if (key === 'CASH') return { short: 'Cash', sentence: 'Cash' };
+  if (key === 'GATEWAY') return { short: 'Payment Gateway', sentence: 'Payment Gateway' };
+  return { short: raw || '—', sentence: raw || '—' };
+}
+
+function normalizeBookingRef(raw: string): string {
+  if (!raw || raw === '—') return '—';
+  return raw.startsWith('#') ? raw : `#${raw}`;
+}
+
+function formatFullDate(val: string): string {
+  if (!val) return '—';
+  const isoPrefix = /^(\d{4}-\d{2}-\d{2})(?:T.*)?$/.exec(val.trim());
+  const d = new Date(isoPrefix ? `${isoPrefix[1]}T00:00:00Z` : val);
+  if (Number.isNaN(d.getTime())) return formatDate(val);
+  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+
+function compactDateTime(raw: string): string {
+  if (!raw || raw === '—') return '—';
+  const months: Record<string, string> = {
+    january: 'Jan', february: 'Feb', march: 'Mar', april: 'Apr', may: 'May', june: 'Jun',
+    july: 'Jul', august: 'Aug', september: 'Sep', october: 'Oct', november: 'Nov', december: 'Dec',
+  };
+  return raw.replace(
+    /\b(\d{1,2})\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4},?\s*/gi,
+    (_m, d, mo) => `${d} ${months[mo.toLowerCase()] || mo} `
+  );
+}
+
 function dvStr(dv: Record<string, unknown>, key: string, fallback = '—'): string {
   const v = dv[key];
   if (v === undefined || v === null || String(v).trim() === '') return fallback;
@@ -44,25 +93,39 @@ function dvStr(dv: Record<string, unknown>, key: string, fallback = '—'): stri
 }
 
 const cellLabelSx = {
-  bgcolor: '#EDF2F7',
+  bgcolor: 'rgb(240, 240, 240)',
   fontWeight: 700,
-  color: '#1E293B',
-  border: '1px solid #CBD5E1',
-  fontSize: '0.72rem',
-  py: 0.45,
-  px: 0.75,
-  width: '18%',
-  whiteSpace: 'nowrap',
+  color: 'rgb(40, 40, 40)',
+  border: '1px solid #FFFFFF',
+  borderColor: '#FFFFFF !important',
+  fontSize: '0.69rem',
+  lineHeight: 1.25,
+  py: '3px',
+  px: '6px',
+  width: '21%',
+  whiteSpace: 'nowrap' as const,
 };
 
 const cellValSx = {
-  border: '1px solid #CBD5E1',
-  fontSize: '0.72rem',
-  color: '#0F172A',
-  py: 0.45,
-  px: 0.75,
-  width: '32%',
+  border: '1px solid #FFFFFF',
+  borderColor: '#FFFFFF !important',
+  fontSize: '0.69rem',
+  lineHeight: 1.25,
+  color: 'rgb(40, 40, 40)',
+  py: '3px',
+  px: '6px',
+  width: '34%',
   overflowWrap: 'anywhere' as const,
+};
+
+const cellLabelRightSx = {
+  ...cellLabelSx,
+  width: '20%',
+};
+
+const cellValRightSx = {
+  ...cellValSx,
+  width: '25%',
 };
 
 export const AndamanInvoiceDocument: React.FC<AndamanInvoiceDocumentProps> = ({
@@ -92,17 +155,24 @@ export const AndamanInvoiceDocument: React.FC<AndamanInvoiceDocumentProps> = ({
   })();
 
   const invNo = invoiceNumber || 'DRAFT';
-  const bookingRef = dvStr(dv, 'booking_reference');
+  const bookingRef = normalizeBookingRef(dvStr(dv, 'booking_reference'));
   const country = dvStr(dv, 'country_of_residence', 'India');
   const packageName = dvStr(dv, 'package_name', items[0]?.itemName || '—');
-  const address = customer?.billingAddress || customerAddress || '—';
+  const addressRaw = customer?.billingAddress || customerAddress || '—';
+  const address = /\b\d{6}\b/.test(addressRaw)
+    ? addressRaw.replace(/,\s*Andhra Pradesh\s*$/i, '').trim()
+    : addressRaw;
   const packageContact = dvStr(dv, 'package_contact_number', customerPhone || customer?.mobileNumber || '—');
   const sacRaw = dvStr(dv, 'sac_code', items[0]?.hsnSac || '998552');
   const sacDisplay = sacRaw.toLowerCase().includes('tour') ? sacRaw : `${sacRaw} (Tour Operator)`;
   const checkin = dvStr(dv, 'checkin_datetime');
   const checkout = dvStr(dv, 'checkout_datetime');
   const checkinOutCombined =
-    checkin !== '—' && checkout !== '—' ? `${checkin} / ${checkout}` : checkin !== '—' ? checkin : checkout;
+    checkin !== '—' && checkout !== '—'
+      ? `${compactDateTime(checkin)} / ${compactDateTime(checkout)}`
+      : checkin !== '—'
+      ? compactDateTime(checkin)
+      : compactDateTime(checkout);
   const numDays = dvStr(dv, 'number_of_days', String(items[0]?.quantity || 1));
   const ratePerDayRaw = dv.rate_per_day !== undefined && dv.rate_per_day !== '' ? Number(dv.rate_per_day) : Number(items[0]?.unitPrice || 0);
   const ratePerDayDisplay = `${formatCurrency(ratePerDayRaw, currencyCode).replace(/\.00$/, '')}${hasInclusive ? ' incl. GST' : ''}`;
@@ -117,7 +187,9 @@ export const AndamanInvoiceDocument: React.FC<AndamanInvoiceDocumentProps> = ({
     if (company.gstin && company.pan) return `${company.gstin} / ${company.pan}`;
     return company.gstin || company.pan || '—';
   })();
-  const paymentMethod = dvStr(dv, 'payment_channel', latestPaymentMethod || '—');
+  const paymentFmt = formatPaymentChannelLabel(dvStr(dv, 'payment_channel', latestPaymentMethod || '—'));
+  const paymentMethod = paymentFmt.short;
+  const paymentSentence = paymentFmt.sentence;
   const txnRefs = String(dv.transaction_references || '')
     .split(/[\n,]+/)
     .map((r) => r.trim())
@@ -158,18 +230,19 @@ export const AndamanInvoiceDocument: React.FC<AndamanInvoiceDocumentProps> = ({
       : breakdown.amountInWords;
 
   const defaultTerms = [
-    `IMPORTANT: At check-in, every guest must present a valid government-issued photo ID with the same name as the lead guest${customer?.name ? ` (${customer.name})` : ''}.`,
-    'For payments made by credit card, the card used for payment may be requested at check-in.',
-    'All rooms are guaranteed on the day of arrival. Sightseeing order may change due to traffic, weather, local restrictions, or monument timings.',
-    'Minibar, laundry, telephone, shopping, and other personal expenses are billed directly.',
-    `This tax invoice is issued under Tour Operator Services (SAC ${sacRaw}). GST${uniformGstRate ? ` @ ${uniformGstRate}% (${igstNum > 0 ? `IGST ${uniformGstRate}%` : `CGST ${uniformGstRate / 2}% + SGST ${uniformGstRate / 2}%`})` : ''} is ${hasInclusive ? 'included in the package charge shown above' : 'charged as shown above'}. Subject to Guntur jurisdiction only.`,
+    `IMPORTANT: At check-in, every guest must present a valid government-issued photo ID with the same name as the lead guest${customer?.name ? ` (${customer.name})` : ''}. For payments made by credit card, the card used for payment may be requested at settlement.`,
+    'All rooms are guaranteed on the day of arrival. Sightseeing order may change due to traffic, weather, local restrictions or monument timings. Mini-bar, laundry, telephone, shopping and other personal expenses are billed directly.',
+    `Tax invoice issued under Tour Operator Services (SAC ${sacRaw}) as per GST rules — GST${uniformGstRate ? ` @ ${uniformGstRate}% (${igstNum > 0 ? `IGST ${uniformGstRate}%` : `CGST ${uniformGstRate / 2}% + SGST ${uniformGstRate / 2}%`})` : ''} is ${hasInclusive ? 'included in the package charge shown above' : 'charged as shown above'}. Subject to Guntur jurisdiction only.`,
   ];
-  const termsList = termsAndConditions
-    ? termsAndConditions
+  const rawTerms = (termsAndConditions || '').trim();
+  const isGenericDefaultTerms =
+    !rawTerms || /^payment due within \d+ days/i.test(rawTerms);
+  const termsList = isGenericDefaultTerms
+    ? defaultTerms
+    : rawTerms
         .split('\n')
         .map((l) => l.replace(/^\d+\.\s*/, '').trim())
-        .filter(Boolean)
-    : defaultTerms;
+        .filter(Boolean);
 
   return (
     <Box
@@ -187,12 +260,13 @@ export const AndamanInvoiceDocument: React.FC<AndamanInvoiceDocumentProps> = ({
         sx={{
           width: '210mm',
           minHeight: '297mm',
-          p: '10mm',
+          p: '6mm',
           bgcolor: '#FFFFFF',
-          color: '#0F172A',
+          color: '#111827',
           transform: `scale(${zoom})`,
           transformOrigin: 'top center',
           boxSizing: 'border-box',
+          fontFamily: "Arial, 'Segoe UI', Helvetica, sans-serif",
           '@media print': {
             transform: 'none',
             boxShadow: 'none',
@@ -201,7 +275,19 @@ export const AndamanInvoiceDocument: React.FC<AndamanInvoiceDocumentProps> = ({
           },
         }}
       >
-        <Box sx={{ border: '1.5px solid #475569', p: 2, bgcolor: '#FFFFFF' }}>
+        <Box
+          sx={{
+            border: '1.2px solid #7F7F7F',
+            px: '17px',
+            pt: '15px',
+            pb: '14px',
+            bgcolor: '#FFFFFF',
+            minHeight: '280mm',
+            display: 'flex',
+            flexDirection: 'column',
+          }}
+        >
+          <Box>
           {/* 1. HEADER */}
           <Box
             sx={{
@@ -209,9 +295,9 @@ export const AndamanInvoiceDocument: React.FC<AndamanInvoiceDocumentProps> = ({
               justifyContent: 'space-between',
               alignItems: 'flex-start',
               gap: 2,
-              pb: 1.25,
+              pb: 0.85,
               borderBottom: '1.5px dashed #94A3B8',
-              mb: 1.25,
+              mb: 0.85,
             }}
           >
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start', maxWidth: '55%' }}>
@@ -259,103 +345,146 @@ export const AndamanInvoiceDocument: React.FC<AndamanInvoiceDocumentProps> = ({
           </Box>
 
           {/* 2. TWO-COLUMN INVOICE INFORMATION TABLE */}
-          <Table size="small" sx={{ border: '1px solid #94A3B8', mb: 1, borderCollapse: 'collapse' }}>
+          <Table size="small" sx={{ border: '1px solid #FFFFFF', borderColor: '#FFFFFF !important', mb: 0.85, borderCollapse: 'collapse', tableLayout: 'fixed', width: '100%' }}>
             <TableBody>
               <TableRow>
                 <TableCell sx={cellLabelSx}>Invoice No :</TableCell>
                 <TableCell sx={cellValSx}><strong>{invNo}</strong></TableCell>
-                <TableCell sx={cellLabelSx}>Number of Days :</TableCell>
-                <TableCell sx={{ ...cellValSx, textAlign: 'center' }}><strong>{numDays}</strong></TableCell>
+                <TableCell sx={cellLabelRightSx}>Number of Days :</TableCell>
+                <TableCell sx={{ ...cellValRightSx, textAlign: 'center', color: '#1A365D', fontWeight: 700 }}>{numDays}</TableCell>
               </TableRow>
               <TableRow>
                 <TableCell sx={cellLabelSx}>Booking Reference No :</TableCell>
                 <TableCell sx={cellValSx}>{bookingRef}</TableCell>
-                <TableCell sx={cellLabelSx}>Rate Per Day :</TableCell>
-                <TableCell sx={{ ...cellValSx, textAlign: 'center' }}>{ratePerDayDisplay}</TableCell>
+                <TableCell sx={cellLabelRightSx}>Rate Per Day :</TableCell>
+                <TableCell sx={{ ...cellValRightSx, textAlign: 'center', color: '#1A365D', fontWeight: 700 }}>{ratePerDayDisplay}</TableCell>
               </TableRow>
               <TableRow>
                 <TableCell sx={cellLabelSx}>Client :</TableCell>
                 <TableCell sx={cellValSx}><strong>{customer?.name || 'Select Customer'}</strong></TableCell>
-                <TableCell sx={cellLabelSx}>Number of Rooms :</TableCell>
-                <TableCell sx={{ ...cellValSx, textAlign: 'center' }}>{numRooms}</TableCell>
+                <TableCell sx={cellLabelRightSx}>Number of Rooms :</TableCell>
+                <TableCell sx={{ ...cellValRightSx, textAlign: 'center', color: '#1A365D', fontWeight: 700 }}>{numRooms}</TableCell>
               </TableRow>
               <TableRow>
                 <TableCell sx={cellLabelSx}>Country of Residence :</TableCell>
                 <TableCell sx={cellValSx}>{country}</TableCell>
-                <TableCell sx={cellLabelSx}>Room Type :</TableCell>
-                <TableCell sx={{ ...cellValSx, textAlign: 'center' }}>{roomType}</TableCell>
+                <TableCell sx={cellLabelRightSx}>Room Type :</TableCell>
+                <TableCell sx={{ ...cellValRightSx, textAlign: 'left' }}>{roomType}</TableCell>
               </TableRow>
               <TableRow>
                 <TableCell sx={cellLabelSx}>Package :</TableCell>
                 <TableCell sx={cellValSx}><strong>{packageName}</strong></TableCell>
-                <TableCell sx={cellLabelSx}>Number of Adults :</TableCell>
-                <TableCell sx={{ ...cellValSx, textAlign: 'center' }}>{numAdults}</TableCell>
+                <TableCell sx={cellLabelRightSx}>Number of Adults :</TableCell>
+                <TableCell sx={{ ...cellValRightSx, textAlign: 'center', color: '#1A365D', fontWeight: 700 }}>{numAdults}</TableCell>
               </TableRow>
               <TableRow>
                 <TableCell sx={cellLabelSx}>Address :</TableCell>
                 <TableCell sx={cellValSx}>{address}</TableCell>
-                <TableCell sx={cellLabelSx}>Children / Extra Beds :</TableCell>
-                <TableCell sx={{ ...cellValSx, textAlign: 'center' }}>{childrenExtra}</TableCell>
+                <TableCell sx={cellLabelRightSx}>Children / Extra Beds :</TableCell>
+                <TableCell sx={{ ...cellValRightSx, textAlign: 'left' }}>{childrenExtra}</TableCell>
               </TableRow>
               <TableRow>
-                <TableCell sx={cellLabelSx}>Package Contact Number :</TableCell>
+                <TableCell sx={{ ...cellLabelSx, whiteSpace: 'normal' }}>Package Contact Number :</TableCell>
                 <TableCell sx={cellValSx}>{packageContact}</TableCell>
-                <TableCell sx={cellLabelSx}>Travel Dates :</TableCell>
-                <TableCell sx={cellValSx}>{travelDates}</TableCell>
+                <TableCell sx={cellLabelRightSx}>Travel Dates :</TableCell>
+                <TableCell sx={cellValRightSx}>{travelDates}</TableCell>
               </TableRow>
               <TableRow>
                 <TableCell sx={cellLabelSx}>SAC Code :</TableCell>
                 <TableCell sx={cellValSx}>{sacDisplay}</TableCell>
-                <TableCell sx={cellLabelSx}>GSTIN / PAN :</TableCell>
-                <TableCell sx={cellValSx}>{gstinPanDisplay}</TableCell>
+                <TableCell sx={cellLabelRightSx}>GSTIN / PAN :</TableCell>
+                <TableCell sx={cellValRightSx}>{gstinPanDisplay}</TableCell>
               </TableRow>
               <TableRow>
                 <TableCell sx={cellLabelSx}>Check-in / Check-out :</TableCell>
                 <TableCell sx={cellValSx}>{checkinOutCombined}</TableCell>
-                <TableCell sx={cellLabelSx}>Invoice Date :</TableCell>
-                <TableCell sx={cellValSx}>{formatDate(invoiceDate)}</TableCell>
+                <TableCell sx={cellLabelRightSx}>Invoice Date :</TableCell>
+                <TableCell sx={cellValRightSx}>{formatFullDate(invoiceDate)}</TableCell>
               </TableRow>
               <TableRow>
                 <TableCell sx={cellLabelSx}>Place of Supply :</TableCell>
                 <TableCell sx={cellValSx}>{posLabel}</TableCell>
-                <TableCell sx={cellLabelSx}>Payment Method :</TableCell>
-                <TableCell sx={cellValSx}>{paymentMethod}</TableCell>
+                <TableCell sx={cellLabelRightSx}>Payment Method :</TableCell>
+                <TableCell sx={cellValRightSx}>{paymentMethod}</TableCell>
               </TableRow>
             </TableBody>
           </Table>
 
           {/* 3. PAYMENT STATUS BAR */}
-          <Box sx={{ border: '1px solid #94A3B8', bgcolor: '#F8FAFC', px: 1, py: 0.7, mb: 1, fontSize: '0.72rem', overflowWrap: 'anywhere' }}>
+          <Box
+            sx={{
+              border: '1px solid #B4B4B4',
+              boxShadow: 'inset 0 0 0 1px #E4E4E4',
+              bgcolor: '#FAFAFA',
+              px: 1.1,
+              py: 0.7,
+              mb: 0.9,
+              fontSize: '0.72rem',
+              lineHeight: 1.34,
+              fontWeight: 700,
+              overflowWrap: 'anywhere',
+              width: '100%',
+            }}
+          >
             <strong>Payment Status: </strong>
             <Box component="span" sx={{ fontWeight: 800, color: statusColor }}>
               {paymentStatus.replace('_', ' ')}
               {paymentStatus === 'PAID' ? ' ✓' : ''}
             </Box>
-            {paymentMethod !== '—' && <> — received via <strong>{paymentMethod}</strong></>}
+            {paymentSentence !== '—' && <> — received via <strong>{paymentSentence}</strong></>}
             {txnRefs.length > 0 && <> | <strong>UTR / Ref No:</strong> {txnRefs.join(', ')}</>}
             {settlementBank !== '—' && <> | <strong>Settlement account:</strong> {settlementBank}</>}
           </Box>
 
           {/* 4. PACKAGE INCLUDES */}
-          <Box sx={{ border: '1px solid #94A3B8', bgcolor: '#EDF2F7', px: 1, py: 0.7, mb: 1, fontSize: '0.72rem', overflowWrap: 'anywhere' }}>
+          <Box
+            sx={{
+              border: '1px solid #B4B4B4',
+              boxShadow: 'inset 0 0 0 1px #E4E4E4',
+              bgcolor: '#F5F5F5',
+              px: 1.1,
+              py: 0.7,
+              mb: 0.9,
+              fontSize: '0.72rem',
+              lineHeight: 1.38,
+              overflowWrap: 'anywhere',
+              width: '100%',
+            }}
+          >
             <Box><strong>Package Includes</strong> {packageName}</Box>
             <Box>{packageIncludes}</Box>
           </Box>
 
           {/* 5. ARRIVAL, DEPARTURE & GUESTS */}
-          <Table size="small" sx={{ border: '1px solid #94A3B8', mb: 1, borderCollapse: 'collapse' }}>
+          <Table
+            size="small"
+            sx={{
+              width: '100%',
+              tableLayout: 'fixed',
+              border: '1px solid #B4B4B4',
+              boxShadow: 'inset 0 0 0 1px #E4E4E4',
+              mb: 1,
+              borderCollapse: 'collapse',
+            }}
+          >
+            <colgroup>
+              <col style={{ width: '12.5%' }} />
+              <col style={{ width: '37.5%' }} />
+              <col style={{ width: '14%' }} />
+              <col style={{ width: '36%' }} />
+            </colgroup>
             <TableBody>
               <TableRow>
-                <TableCell sx={{ ...cellLabelSx, width: '13%' }}>Arrival :</TableCell>
-                <TableCell sx={{ ...cellValSx, width: '37%' }}><strong>{checkin}</strong></TableCell>
-                <TableCell sx={{ ...cellLabelSx, width: '13%' }}>Departure :</TableCell>
-                <TableCell sx={{ ...cellValSx, width: '37%' }}><strong>{checkout}</strong></TableCell>
+                <TableCell sx={{ ...cellLabelSx, border: '1px solid #C8C8C8', borderColor: '#C8C8C8 !important', py: 0.85, px: 1.1, verticalAlign: 'middle' }}>Arrival :</TableCell>
+                <TableCell sx={{ ...cellValSx, border: '1px solid #C8C8C8', borderColor: '#C8C8C8 !important', py: 0.85, px: 1.1, verticalAlign: 'middle' }}><strong>{checkin}</strong></TableCell>
+                <TableCell sx={{ ...cellLabelSx, border: '1px solid #C8C8C8', borderColor: '#C8C8C8 !important', py: 0.85, px: 1.1, verticalAlign: 'middle' }}>Departure :</TableCell>
+                <TableCell sx={{ ...cellValSx, border: '1px solid #C8C8C8', borderColor: '#C8C8C8 !important', py: 0.85, px: 1.1, verticalAlign: 'middle' }}><strong>{checkout}</strong></TableCell>
               </TableRow>
               <TableRow>
-                <TableCell sx={{ ...cellLabelSx, width: '13%' }}>Guests :</TableCell>
-                <TableCell sx={{ ...cellValSx, width: '37%' }}><strong>{guestDetails}</strong></TableCell>
-                <TableCell sx={{ ...cellLabelSx, width: '13%' }}>Tour :</TableCell>
-                <TableCell sx={{ ...cellValSx, width: '37%' }}>
+                <TableCell sx={{ ...cellLabelSx, border: '1px solid #C8C8C8', borderColor: '#C8C8C8 !important', py: 0.85, px: 1.1, verticalAlign: 'middle' }}>Guests :</TableCell>
+                <TableCell sx={{ ...cellValSx, border: '1px solid #C8C8C8', borderColor: '#C8C8C8 !important', py: 0.85, px: 1.1, verticalAlign: 'middle' }}><strong>{guestDetails}</strong></TableCell>
+                <TableCell sx={{ ...cellLabelSx, border: '1px solid #C8C8C8', borderColor: '#C8C8C8 !important', py: 0.85, px: 1.1, verticalAlign: 'middle' }}>Tour :</TableCell>
+                <TableCell sx={{ ...cellValSx, border: '1px solid #C8C8C8', borderColor: '#C8C8C8 !important', pt: 0.65, pb: 0.85, px: 1.1, verticalAlign: 'top' }}>
                   <strong>
                     {tourName}
                     {numNights !== '—' ? ` — ${numNights} Night${numNights === '1' ? '' : 's'}` : ''}
@@ -366,26 +495,45 @@ export const AndamanInvoiceDocument: React.FC<AndamanInvoiceDocumentProps> = ({
           </Table>
 
           {/* 6. SERVICE DESCRIPTION TABLE */}
-          <Table size="small" sx={{ border: '1px solid #94A3B8', borderCollapse: 'collapse' }}>
+          <Table
+            size="small"
+            sx={{
+              width: '100%',
+              tableLayout: 'fixed',
+              border: '1px solid #B4B4B4',
+              borderCollapse: 'collapse',
+            }}
+          >
+            <colgroup>
+              <col style={{ width: '4.2%' }} />
+              <col style={{ width: '49.8%' }} />
+              <col style={{ width: '8.8%' }} />
+              <col style={{ width: '17.2%' }} />
+              <col style={{ width: '20%' }} />
+            </colgroup>
             <TableHead>
               <TableRow
                 sx={{
                   '& th': {
-                    bgcolor: '#E2E8F0',
-                    color: '#0F172A',
+                    bgcolor: 'rgb(236, 236, 236)',
+                    color: 'rgb(40, 40, 40)',
                     fontWeight: 800,
                     fontSize: '0.7rem',
-                    border: '1px solid #94A3B8',
-                    py: 0.7,
-                    px: 0.85,
+                    borderTop: '1px solid #B4B4B4',
+                    borderBottom: '1px solid #B4B4B4',
+                    borderLeft: '1px solid #C8C8C8',
+                    borderRight: '1px solid #C8C8C8',
+                    py: 0.75,
+                    px: 0.9,
+                    verticalAlign: 'middle',
                   },
                 }}
               >
-                <TableCell align="center" sx={{ width: 34 }}>#</TableCell>
+                <TableCell align="center">#</TableCell>
                 <TableCell>SERVICE DESCRIPTION</TableCell>
-                <TableCell align="center" sx={{ width: 70 }}>DAYS</TableCell>
-                <TableCell align="right" sx={{ width: 92 }}>RATE (₹)</TableCell>
-                <TableCell align="right" sx={{ width: 105 }}>AMOUNT (₹)</TableCell>
+                <TableCell align="center">DAYS</TableCell>
+                <TableCell align="right">RATE (₹)</TableCell>
+                <TableCell align="right">AMOUNT (₹)</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
@@ -394,140 +542,153 @@ export const AndamanInvoiceDocument: React.FC<AndamanInvoiceDocumentProps> = ({
                   key={item.id}
                   sx={{
                     '& td': {
-                      border: '1px solid #CBD5E1',
+                      borderTop: 'none',
+                      borderBottom: '1px solid #C8C8C8',
+                      borderLeft: '1px solid #C8C8C8',
+                      borderRight: '1px solid #C8C8C8',
                       fontSize: '0.74rem',
-                      py: 0.85,
-                      px: 0.85,
-                      verticalAlign: 'top',
+                      lineHeight: 1.38,
+                      py: 0.9,
+                      px: 0.9,
+                      verticalAlign: 'middle',
                     },
                   }}
                 >
                   <TableCell align="center">{idx + 1}</TableCell>
-                  <TableCell sx={{ overflowWrap: 'anywhere' }}>
-                    <strong>{item.itemName || 'Tour Service'}</strong>
+                  <TableCell sx={{ overflowWrap: 'anywhere', color: 'rgb(40, 40, 40)' }}>
+                    {item.itemName || 'Tour Service'}
                     {item.description && (
-                      <Typography variant="caption" display="block" sx={{ color: '#475569', fontSize: '0.67rem', mt: 0.2 }}>
+                      <Typography variant="caption" display="block" sx={{ color: 'rgb(40, 40, 40)', fontSize: '0.67rem', mt: 0.2 }}>
                         {item.description}
                       </Typography>
                     )}
                   </TableCell>
                   <TableCell align="center">{fmtNum(item.quantity)}</TableCell>
-                  <TableCell align="right">{fmtNum(item.unitPrice)}</TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 700 }}>{fmtNum(Number(item.lineTotal).toFixed(2))}</TableCell>
+                  <TableCell align="right" sx={{ fontWeight: 700 }}>{fmtNum(item.unitPrice)}</TableCell>
+                  <TableCell align="right" sx={{ fontWeight: 700 }}>{fmtAmountDec(item.lineTotal)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
 
-          {/* 7. GST CALCULATION SECTION */}
-          <Table size="small" sx={{ border: '1px solid #94A3B8', borderTop: 'none', mb: 1, borderCollapse: 'collapse' }}>
+          {/* 7. GST CALCULATION SECTION (clean NO internal horizontal dividers matching reference) */}
+          <Box sx={{ borderLeft: '1px solid #B0B0B0', borderRight: '1px solid #B0B0B0', borderBottom: '1px solid #B0B0B0', pt: 0.5, pb: 0.25, mb: 1, bgcolor: '#FFFFFF', width: '100%' }}>
+          <Table size="small" sx={{ borderCollapse: 'collapse' }}>
             <TableBody>
               {hasInclusive && (
                 <TableRow>
-                  <TableCell sx={{ fontSize: '0.72rem', py: 0.4, px: 1, borderBottom: '1px solid #E2E8F0', color: '#334155' }}>
+                  <TableCell sx={{ fontSize: '0.72rem', py: 0.35, px: 1, border: 'none', color: 'rgb(40, 40, 40)', width: '58%' }}>
                     Package Charge (GST inclusive):
                   </TableCell>
-                  <TableCell align="right" sx={{ fontSize: '0.72rem', py: 0.4, px: 1, borderBottom: '1px solid #E2E8F0', fontWeight: 600 }}>
+                  <TableCell align="right" sx={{ fontSize: '0.72rem', py: 0.35, px: 1, border: 'none', fontWeight: 700, color: '#1A365D', width: '18%' }}>
                     {formatCurrency(breakdown.subtotalAmount, currencyCode)}
                   </TableCell>
+                  <TableCell sx={{ width: '24%', border: 'none', p: 0 }} />
                 </TableRow>
               )}
               <TableRow>
-                <TableCell sx={{ fontSize: '0.72rem', py: 0.4, px: 1, borderBottom: '1px solid #E2E8F0', color: '#334155' }}>
+                <TableCell sx={{ fontSize: '0.72rem', py: 0.35, px: 1, border: 'none', color: 'rgb(40, 40, 40)', width: '58%' }}>
                   Taxable Value (Before GST):
                 </TableCell>
-                <TableCell align="right" sx={{ fontSize: '0.72rem', py: 0.4, px: 1, borderBottom: '1px solid #E2E8F0', fontWeight: 600 }}>
+                <TableCell align="right" sx={{ fontSize: '0.72rem', py: 0.35, px: 1, border: 'none', fontWeight: 700, color: '#1A365D', width: '18%' }}>
                   {formatCurrency(breakdown.taxableAmount, currencyCode)}
                 </TableCell>
+                <TableCell sx={{ width: '24%', border: 'none', p: 0 }} />
               </TableRow>
               {cgstNum > 0 && (
                 <TableRow>
-                  <TableCell sx={{ fontSize: '0.72rem', py: 0.4, px: 1, borderBottom: '1px solid #E2E8F0', color: '#334155' }}>
+                  <TableCell sx={{ fontSize: '0.72rem', py: 0.35, px: 1, border: 'none', color: 'rgb(40, 40, 40)', width: '58%' }}>
                     Central GST (CGST{uniformGstRate ? ` @ ${uniformGstRate / 2}%` : ''}):
                   </TableCell>
-                  <TableCell align="right" sx={{ fontSize: '0.72rem', py: 0.4, px: 1, borderBottom: '1px solid #E2E8F0', fontWeight: 600 }}>
+                  <TableCell align="right" sx={{ fontSize: '0.72rem', py: 0.35, px: 1, border: 'none', fontWeight: 700, color: '#1A365D', width: '18%' }}>
                     {formatCurrency(breakdown.cgstAmount, currencyCode)}
                   </TableCell>
+                  <TableCell sx={{ width: '24%', border: 'none', p: 0 }} />
                 </TableRow>
               )}
               {sgstNum > 0 && (
                 <TableRow>
-                  <TableCell sx={{ fontSize: '0.72rem', py: 0.4, px: 1, borderBottom: '1px solid #E2E8F0', color: '#334155' }}>
+                  <TableCell sx={{ fontSize: '0.72rem', py: 0.35, px: 1, border: 'none', color: 'rgb(40, 40, 40)', width: '58%' }}>
                     State GST (SGST{uniformGstRate ? ` @ ${uniformGstRate / 2}%` : ''}):
                   </TableCell>
-                  <TableCell align="right" sx={{ fontSize: '0.72rem', py: 0.4, px: 1, borderBottom: '1px solid #E2E8F0', fontWeight: 600 }}>
+                  <TableCell align="right" sx={{ fontSize: '0.72rem', py: 0.35, px: 1, border: 'none', fontWeight: 700, color: '#1A365D', width: '18%' }}>
                     {formatCurrency(breakdown.sgstAmount, currencyCode)}
                   </TableCell>
+                  <TableCell sx={{ width: '24%', border: 'none', p: 0 }} />
                 </TableRow>
               )}
               {utgstNum > 0 && (
                 <TableRow>
-                  <TableCell sx={{ fontSize: '0.72rem', py: 0.4, px: 1, borderBottom: '1px solid #E2E8F0', color: '#334155' }}>
+                  <TableCell sx={{ fontSize: '0.72rem', py: 0.35, px: 1, border: 'none', color: 'rgb(40, 40, 40)', width: '58%' }}>
                     UTGST{uniformGstRate ? ` @ ${uniformGstRate / 2}%` : ''}:
                   </TableCell>
-                  <TableCell align="right" sx={{ fontSize: '0.72rem', py: 0.4, px: 1, borderBottom: '1px solid #E2E8F0', fontWeight: 600 }}>
+                  <TableCell align="right" sx={{ fontSize: '0.72rem', py: 0.35, px: 1, border: 'none', fontWeight: 700, color: '#1A365D', width: '18%' }}>
                     {formatCurrency(breakdown.utgstAmount, currencyCode)}
                   </TableCell>
+                  <TableCell sx={{ width: '24%', border: 'none', p: 0 }} />
                 </TableRow>
               )}
               {igstNum > 0 && (
                 <TableRow>
-                  <TableCell sx={{ fontSize: '0.72rem', py: 0.4, px: 1, borderBottom: '1px solid #E2E8F0', color: '#334155' }}>
+                  <TableCell sx={{ fontSize: '0.72rem', py: 0.35, px: 1, border: 'none', color: 'rgb(40, 40, 40)', width: '58%' }}>
                     Integrated GST (IGST{uniformGstRate ? ` @ ${uniformGstRate}%` : ''}):
                   </TableCell>
-                  <TableCell align="right" sx={{ fontSize: '0.72rem', py: 0.4, px: 1, borderBottom: '1px solid #E2E8F0', fontWeight: 600 }}>
+                  <TableCell align="right" sx={{ fontSize: '0.72rem', py: 0.35, px: 1, border: 'none', fontWeight: 700, color: '#1A365D', width: '18%' }}>
                     {formatCurrency(breakdown.igstAmount, currencyCode)}
                   </TableCell>
+                  <TableCell sx={{ width: '24%', border: 'none', p: 0 }} />
                 </TableRow>
               )}
               <TableRow>
-                <TableCell sx={{ fontSize: '0.72rem', py: 0.4, px: 1, borderBottom: '1px solid #E2E8F0', fontWeight: 700 }}>
+                <TableCell sx={{ fontSize: '0.72rem', py: 0.35, px: 1, border: 'none', fontWeight: 700, color: 'rgb(40, 40, 40)', width: '58%' }}>
                   Total Tax ({taxGroupLabel}{uniformGstRate ? ` @ ${uniformGstRate}%` : ''}):
                 </TableCell>
-                <TableCell align="right" sx={{ fontSize: '0.72rem', py: 0.4, px: 1, borderBottom: '1px solid #E2E8F0', fontWeight: 700 }}>
+                <TableCell align="right" sx={{ fontSize: '0.72rem', py: 0.35, px: 1, border: 'none', fontWeight: 700, color: '#1A365D', width: '18%' }}>
                   {formatCurrency(breakdown.totalTaxAmount, currencyCode)}
                 </TableCell>
+                <TableCell sx={{ width: '24%', border: 'none', p: 0 }} />
               </TableRow>
-              <TableRow sx={{ bgcolor: '#FFF5F5' }}>
-                <TableCell sx={{ fontSize: '0.9rem', py: 0.65, px: 1, borderTop: '1.5px solid #475569', borderBottom: 'none', fontWeight: 800, color: '#0F172A' }}>
+              <TableRow sx={{ bgcolor: '#FFFFFF' }}>
+                <TableCell sx={{ fontSize: '0.92rem', py: 0.6, px: 1, borderTop: '1px solid #8C96A3', borderBottom: 'none', fontWeight: 800, color: 'rgb(40, 40, 40)', width: '58%' }}>
                   Grand Total ({currencyCode}):
                 </TableCell>
-                <TableCell align="right" sx={{ fontSize: '0.95rem', py: 0.65, px: 1, borderTop: '1.5px solid #475569', borderBottom: 'none', fontWeight: 800, color: '#DC2626' }}>
+                <TableCell align="right" sx={{ fontSize: '0.98rem', py: 0.6, px: 1, borderTop: '1px solid #8C96A3', borderBottom: 'none', fontWeight: 800, color: '#DC2626', width: '18%' }}>
                   {formatCurrency(breakdown.grandTotal, currencyCode)}
                 </TableCell>
+                <TableCell sx={{ borderTop: 'none', borderBottom: 'none', width: '24%', p: 0 }} />
               </TableRow>
             </TableBody>
           </Table>
+          </Box>
 
           {/* 8. AMOUNT IN WORDS */}
-          <Box sx={{ border: '1px solid #94A3B8', bgcolor: '#EDF2F7', px: 1, py: 0.65, mb: 1.25, fontSize: '0.72rem' }}>
-            <strong>Amount in words:</strong> {amountWords}
+          <Box sx={{ border: '1px solid #B0B0B0', bgcolor: 'rgb(240, 240, 240)', px: 1, py: 0.65, mb: 1.25, fontSize: '0.72rem', fontWeight: 700 }}>
+            Amount in words: {amountWords}
           </Box>
 
           {/* 9. BANK DETAILS & AUTHORIZED SIGNATURE */}
           <Box sx={{ display: 'flex', gap: 1.25, mb: 1.25, alignItems: 'stretch' }}>
-            <Box sx={{ flex: 1.65, border: '1px solid #94A3B8' }}>
-              <Box sx={{ bgcolor: '#E2E8F0', borderBottom: '1px solid #94A3B8', px: 1, py: 0.5, fontSize: '0.72rem', fontWeight: 800 }}>
+            <Box sx={{ flex: 2.15, border: '1px solid #B0B0B0' }}>
+              <Box sx={{ bgcolor: 'rgb(240, 240, 240)', borderBottom: '1px solid #C8C8C8', px: 1, py: 0.5, fontSize: '0.72rem', fontWeight: 800, color: 'rgb(40, 40, 40)' }}>
                 Booked, Billed And Payable Through :
               </Box>
-              <Box sx={{ px: 1, py: 0.75, fontSize: '0.68rem', lineHeight: 1.45, color: '#1E293B', overflowWrap: 'anywhere' }}>
-                <Box><strong>{company.registeredName || company.companyName}</strong></Box>
-                <Box>(Vedagna Holidays &amp; Tours)</Box>
+              <Box sx={{ px: 1, py: 0.65, fontSize: '0.66rem', lineHeight: 1.46, color: 'rgb(40, 40, 40)', overflowWrap: 'anywhere' }}>
+                <Box>{company.registeredName || company.companyName} (Vedagna Holidays &amp; Tours)</Box>
                 <Box>{company.address}</Box>
                 <Box>
-                  Bank: <strong>{company.bankDetails.bankName}</strong> | A/C No: <strong>{company.bankDetails.accountNumberMasked}</strong> | IFSC: <strong>{company.bankDetails.ifsc}</strong>
+                  Bank: {company.bankDetails.bankName} | A/C No: {company.bankDetails.accountNumberMasked} | IFSC: {company.bankDetails.ifsc}
                   {company.bankDetails.branch ? ` | Branch: ${company.bankDetails.branch}` : ''}
                 </Box>
                 <Box>
-                  {company.upiId ? <>UPI VPA: <strong>{company.upiId}</strong> | </> : null}
-                  Email: <strong>{company.email}</strong> | 24x7 Helpline: <strong>{company.phone}</strong>
+                  {company.upiId ? <>UPI VPA: {company.upiId} | </> : null}
+                  Email: {company.email} | 24x7 Helpline: {company.phone}
                 </Box>
               </Box>
             </Box>
             <Box
               sx={{
                 flex: 1,
-                border: '1px solid #94A3B8',
+                border: '1px solid #B0B0B0',
                 p: 0.85,
                 display: 'flex',
                 flexDirection: 'column',
@@ -535,15 +696,15 @@ export const AndamanInvoiceDocument: React.FC<AndamanInvoiceDocumentProps> = ({
                 textAlign: 'center',
               }}
             >
-              <Typography sx={{ fontSize: '0.68rem', fontWeight: 700, color: '#334155' }}>
-                Authorized Signature
+              <Typography sx={{ fontSize: '0.68rem', fontWeight: 400, color: 'rgb(40, 40, 40)' }}>
+                Authorised Signature
               </Typography>
               <Box sx={{ height: 42, display: 'flex', alignItems: 'center', justifyContent: 'center', my: 0.5 }}>
                 {company.signatureDataUrl && (
                   <Box component="img" src={company.signatureDataUrl} alt="Authorized Signature" sx={{ maxHeight: 40, maxWidth: '100%', objectFit: 'contain' }} />
                 )}
               </Box>
-              <Box sx={{ borderTop: '1px dashed #94A3B8', pt: 0.4, fontSize: '0.68rem' }}>
+              <Box sx={{ pt: 0.4, fontSize: '0.68rem' }}>
                 <Box><strong>For {(company.registeredName || company.companyName).replace('Private Limited', 'Pvt Ltd')}</strong></Box>
                 <Box sx={{ color: '#475569' }}>{company.signatoryName || 'Authorized Signatory'}</Box>
               </Box>
@@ -551,26 +712,29 @@ export const AndamanInvoiceDocument: React.FC<AndamanInvoiceDocumentProps> = ({
           </Box>
 
           {/* 10. TERMS & CONDITIONS */}
-          <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0, mb: 1.5, fontSize: '0.64rem', lineHeight: 1.4, color: '#334155' }}>
+          <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0, mb: 1.5, fontSize: '0.64rem', lineHeight: 1.42, color: 'rgb(40, 40, 40)' }}>
             {termsList.map((line, idx) => (
-              <Box component="li" key={idx} sx={{ mb: 0.35 }}>
-                <Box component="span" sx={{ color: idx === 0 ? '#DC2626' : '#475569', mr: 0.5 }}>
+              <Box component="li" key={idx} sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.65, mb: 0.4 }}>
+                <Box component="span" sx={{ color: idx === 0 ? '#DC2626' : 'rgb(40, 40, 40)', fontSize: '0.72rem', lineHeight: 1.2, flexShrink: 0 }}>
                   ●
                 </Box>
-                {line}
+                <Box component="span">{line}</Box>
               </Box>
             ))}
+          </Box>
           </Box>
 
           {/* 11. FOOTER */}
           <Box
             sx={{
-              borderTop: '1px solid #CBD5E1',
-              pt: 0.65,
+              borderTop: 'none',
+              pt: '8px',
+              pb: '3px',
+              mt: 'auto',
               display: 'flex',
               justifyContent: 'space-between',
-              fontSize: '0.63rem',
-              color: '#475569',
+              fontSize: '0.62rem',
+              color: 'rgb(40, 40, 40)',
               gap: 1,
             }}
           >

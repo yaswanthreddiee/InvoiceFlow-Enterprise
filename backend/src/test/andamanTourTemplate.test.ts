@@ -158,7 +158,7 @@ describe('Vedagna Holidays & Tours – Andaman Tour Tax Invoice', () => {
     expect(compiledUnpaid.html).toContain('630116096778, 630117108207');
     expect(compiledUnpaid.html).toContain('Booked, Billed And Payable Through :');
     expect(compiledUnpaid.html).toContain('UNPAID');
-    expect(compiledUnpaid.html).toContain('Authorized Signature');
+    expect(compiledUnpaid.html).toContain('Authorised Signature');
     expect(compiledUnpaid.html).not.toContain('Digital Seal');
 
     // Generate actual Chromium A4 PDF
