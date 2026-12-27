@@ -1,4 +1,5 @@
 import React from 'react';
+import { FormControl, InputLabel, MenuItem, Select, Stack } from '@mui/material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
@@ -27,10 +28,12 @@ export const CreateInvoicePage: React.FC = () => {
     staleTime: 5 * 60_000,
   });
 
-  // Always default to Tour Operator GST Tax Invoice as the active invoice template
-  const tourTemplate =
-    publishedTemplates.find((t) => t.code === 'TOUR_OPERATOR_GST_V1') ??
-    (templateId ? publishedTemplates.find((t) => t.id === templateId) : undefined) ??
+  // Honor explicit ?templateId= query param, otherwise default to the first published template (Tour Operator)
+  const selectableTemplates = publishedTemplates.filter((t) => t.status === 'PUBLISHED');
+  const activeTemplate =
+    (templateId ? selectableTemplates.find((t) => t.id === templateId || t.code === templateId) : undefined) ??
+    selectableTemplates.find((t) => t.code === 'TOUR_OPERATOR_GST_V1') ??
+    selectableTemplates[0] ??
     publishedTemplates[0];
 
   const { data: company } = useQuery({
@@ -54,12 +57,12 @@ export const CreateInvoicePage: React.FC = () => {
     );
   }
 
-  if (!tourTemplate) {
+  if (!activeTemplate) {
     return (
       <PageContainer title="Create Invoice">
         <EmptyState
-          title="No active Tour Operator invoice template found"
-          description="Ensure the Tour Operator GST Tax Invoice template is published before creating invoices."
+          title="No active invoice template found"
+          description="Ensure a published invoice template is available before creating invoices."
         />
       </PageContainer>
     );
@@ -67,12 +70,34 @@ export const CreateInvoicePage: React.FC = () => {
 
   return (
     <PageContainer
-      title={`New Invoice — ${tourTemplate.name}`}
-      subtitle={`Schema v${tourTemplate.versionNumber} • Fields, conditional rules, and GST-inclusive calculations are driven by template configuration.`}
+      title={`New Invoice — ${activeTemplate.name}`}
+      subtitle={`Schema v${activeTemplate.versionNumber} • Fields, conditional rules, and GST-inclusive calculations are driven by template configuration.`}
       breadcrumbs={[{ label: 'Invoices', to: '/invoices' }, { label: 'Create Invoice' }]}
+      actions={
+        selectableTemplates.length > 1 ? (
+          <Stack direction="row" spacing={1} alignItems="center">
+            <FormControl size="small" sx={{ minWidth: 280 }}>
+              <InputLabel id="create-inv-template-label">Invoice Template</InputLabel>
+              <Select
+                labelId="create-inv-template-label"
+                label="Invoice Template"
+                value={activeTemplate.id}
+                onChange={(e) => navigate(`/invoices/new?templateId=${e.target.value}`, { replace: true })}
+              >
+                {selectableTemplates.map((t) => (
+                  <MenuItem key={t.id} value={t.id}>
+                    {t.name}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+          </Stack>
+        ) : undefined
+      }
     >
       <DynamicFormRenderer
-        template={tourTemplate}
+        key={activeTemplate.id}
+        template={activeTemplate}
         company={company}
         customers={customers}
         products={[]}

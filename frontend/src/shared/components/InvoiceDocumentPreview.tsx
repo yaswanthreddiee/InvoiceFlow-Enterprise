@@ -15,6 +15,7 @@ import {
 import { QRCodeSVG } from 'qrcode.react';
 import { INDIAN_STATES } from '@/constants';
 import { InvoiceHeader, formatCompanyAddressLine } from './InvoiceHeader';
+import { AndamanInvoiceDocument } from './AndamanInvoiceDocument';
 import type {
   CompanyProfile,
   Customer,
@@ -83,6 +84,29 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
   termsAndConditions,
   zoom = 1,
 }) => {
+  if (template.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1') {
+    return (
+      <AndamanInvoiceDocument
+        company={company}
+        customer={customer}
+        customerAddress={customerAddress}
+        customerPhone={customerPhone}
+        customerEmail={customerEmail}
+        invoiceNumber={invoiceNumber}
+        invoiceDate={invoiceDate}
+        placeOfSupplyCode={placeOfSupplyCode}
+        currencyCode={currencyCode}
+        dynamicFieldValues={dynamicFieldValues}
+        items={items}
+        breakdown={breakdown}
+        paymentStatus={paymentStatus}
+        latestPaymentMethod={latestPaymentMethod}
+        termsAndConditions={termsAndConditions}
+        zoom={zoom}
+      />
+    );
+  }
+
   const orderedBlocks = [...template.pdfBlocks]
     .filter((b) => b.visible)
     .sort((a, b) => a.order - b.order);
@@ -135,6 +159,11 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
   for (const p of dynamicPanels) {
     for (const k of p.mappedFieldKeys ?? []) panelFieldKeySet.add(k);
   }
+  if (template.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1') {
+    panelFieldKeySet.add('payment_channel');
+    panelFieldKeySet.add('settlement_bank_account');
+    panelFieldKeySet.add('transaction_references');
+  }
 
   const pdfExtraFields = template.fields.filter(
     (f) =>
@@ -148,12 +177,31 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
   );
 
   const isTourOperator = template.code === 'TOUR_OPERATOR_GST_V1';
+  const isAndamanTour = template.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1';
+  const hasInclusiveItems = items.some((i) => Boolean(i.isTaxInclusive));
+  const andamanAmountWords =
+    isAndamanTour && hasInclusiveItems && breakdown.amountInWords && !breakdown.amountInWords.toLowerCase().includes('gst included')
+      ? `${breakdown.amountInWords} (GST included).`
+      : breakdown.amountInWords;
+  const andamanTxnRefs = String(dynamicFieldValues.transaction_references || '')
+    .split(/[\n,]+/)
+    .map((r) => r.trim())
+    .filter(Boolean);
+  const andamanPaymentChannel =
+    latestPaymentMethod ||
+    (dynamicFieldValues.payment_channel ? String(dynamicFieldValues.payment_channel) : '');
+  const andamanSettlementBank = dynamicFieldValues.settlement_bank_account
+    ? String(dynamicFieldValues.settlement_bank_account)
+    : '';
   // Determine PDF columns from template repeater configuration
   const repeaterField = template.fields.find((f) => f.fieldType === 'repeater');
   const configuredPdfCols: RepeaterColumnConfig[] | null =
     repeaterField?.repeaterColumns?.some((c) => c.showInPdf !== undefined)
       ? repeaterField.repeaterColumns.filter(
-          (c) => c.showInPdf !== false && c.key !== 'productId' && (!isTourOperator || c.key !== 'discountValue')
+          (c) =>
+            c.showInPdf !== false &&
+            c.key !== 'productId' &&
+            ((!isTourOperator && !isAndamanTour) || c.key !== 'discountValue')
         )
       : null;
 
@@ -324,12 +372,21 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
                   </Grid>
                 )}
 
-                {dynamicPanels.map((panel) => {
+                  {dynamicPanels.map((panel) => {
                   const mappedFields = (panel.mappedFieldKeys ?? [])
                     .map((k) => template.fields.find((f) => f.fieldKey === k))
                     .filter((f): f is NonNullable<typeof f> => Boolean(f));
+                  const isFullWidthPanel = isAndamanTour && panel.widthPercent === 100;
+                  const visibleMapped = mappedFields.filter((field) => {
+                    const raw = dynamicFieldValues[field.fieldKey];
+                    return raw !== undefined && raw !== null && raw !== '';
+                  });
+                  if (isAndamanTour && visibleMapped.length === 0) return null;
                   return (
-                    <Grid key={panel.id} size={{ xs: 12, sm: hasBlock('CUSTOMER_DETAILS') ? 6 : 12 }}>
+                    <Grid
+                      key={panel.id}
+                      size={{ xs: 12, sm: isFullWidthPanel ? 12 : hasBlock('CUSTOMER_DETAILS') ? 6 : 12 }}
+                    >
                       <Typography
                         variant="caption"
                         fontWeight={700}
@@ -340,11 +397,21 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
                         {panel.customText || panel.label}
                       </Typography>
                       <Stack spacing={0.35}>
-                        {mappedFields.map((field, idx) => {
+                        {visibleMapped.map((field, idx) => {
                           const raw = dynamicFieldValues[field.fieldKey];
-                          if (raw === undefined || raw === null || raw === '') return null;
                           const formatted = formatDynamicDisplayValue(raw, field.fieldType);
-                          if (idx === 0 && field.fieldType === 'text') {
+                          if (field.fieldType === 'textarea') {
+                            return (
+                              <Typography
+                                key={field.id}
+                                variant="caption"
+                                sx={{ color: '#334155', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
+                              >
+                                {field.label}: <strong>{formatted}</strong>
+                              </Typography>
+                            );
+                          }
+                          if (idx === 0 && field.fieldType === 'text' && !isAndamanTour) {
                             return (
                               <Typography key={field.id} variant="subtitle2" fontWeight={800} sx={{ color: '#0F172A' }}>
                                 {formatted}
@@ -566,12 +633,32 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
                     <>
                       <Divider sx={{ my: 1.25, borderColor: '#A7F3D0' }} />
                       <Typography variant="caption" fontWeight={700} sx={{ color: '#065F46' }} display="block">
-                        Payment Reconciliation:
+                        {isAndamanTour ? 'Payment Information:' : 'Payment Reconciliation:'}
                       </Typography>
-                      {reconChannel && paymentStatus !== 'UNPAID' && (
-                        <Typography variant="caption" display="block" sx={{ color: '#064E3B' }}>
-                          Channel: <strong>{reconChannel}</strong>
-                        </Typography>
+                      {isAndamanTour ? (
+                        <>
+                          {andamanPaymentChannel && (
+                            <Typography variant="caption" display="block" sx={{ color: '#064E3B' }}>
+                              Channel: <strong>{andamanPaymentChannel}</strong>
+                            </Typography>
+                          )}
+                          {andamanSettlementBank && (
+                            <Typography variant="caption" display="block" sx={{ color: '#064E3B' }}>
+                              Settlement Account: <strong>{andamanSettlementBank}</strong>
+                            </Typography>
+                          )}
+                          {andamanTxnRefs.length > 0 && (
+                            <Typography variant="caption" display="block" sx={{ color: '#064E3B', overflowWrap: 'anywhere' }}>
+                              UTR / Ref No(s): <strong>{andamanTxnRefs.join(', ')}</strong>
+                            </Typography>
+                          )}
+                        </>
+                      ) : (
+                        reconChannel && paymentStatus !== 'UNPAID' && (
+                          <Typography variant="caption" display="block" sx={{ color: '#064E3B' }}>
+                            Channel: <strong>{reconChannel}</strong>
+                          </Typography>
+                        )
                       )}
                       <Typography variant="caption" fontWeight={800} sx={{ color: paymentStatus === 'PAID' ? '#047857' : '#B45309', mt: 0.5, display: 'block' }}>
                         Status: {paymentStatus.replace('_', ' ')}{paymentStatus === 'PAID' ? ' ✓' : ''}
@@ -598,6 +685,14 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
                       <Typography variant="caption">{formatCurrency(breakdown.subtotalAmount, currencyCode)}</Typography>
                     </Stack>
                   )}
+                  {isAndamanTour && hasInclusiveItems && (
+                    <Stack direction="row" justifyContent="space-between">
+                      <Typography variant="caption" sx={{ color: '#475569' }}>
+                        Package Charge (GST Inclusive):
+                      </Typography>
+                      <Typography variant="caption">{formatCurrency(breakdown.subtotalAmount, currencyCode)}</Typography>
+                    </Stack>
+                  )}
                   {Number(breakdown.discountAmount) > 0 && (
                     <Stack direction="row" justifyContent="space-between">
                       <Typography variant="caption">Discount</Typography>
@@ -606,7 +701,7 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
                   )}
                   <Stack direction="row" justifyContent="space-between">
                     <Typography variant="caption" sx={{ color: '#475569' }}>
-                      Taxable Subtotal:
+                      {isAndamanTour ? 'Taxable Value (before GST):' : 'Taxable Subtotal:'}
                     </Typography>
                     <Typography variant="caption">{formatCurrency(breakdown.taxableAmount, currencyCode)}</Typography>
                   </Stack>
@@ -692,7 +787,7 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
                     </Stack>
                   )}
                   <Typography variant="caption" sx={{ fontStyle: 'italic', color: '#475569', pt: 0.25 }}>
-                    {breakdown.amountInWords}
+                    {andamanAmountWords}
                   </Typography>
                 </Stack>
               )}
@@ -721,7 +816,9 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
             {hasBlock('SIGNATURE_AREA') && (
               <Grid size={{ xs: 12, sm: 4 }} sx={{ textAlign: { xs: 'left', sm: 'right' } }}>
                 {company.signatureDataUrl ? (
-                  <Box component="img" src={company.signatureDataUrl} alt="Digital Signature" sx={{ maxHeight: 40, mb: 0.5 }} />
+                  <Box component="img" src={company.signatureDataUrl} alt="Authorized Signature" sx={{ maxHeight: 40, mb: 0.5 }} />
+                ) : isAndamanTour ? (
+                  <Box sx={{ height: 28, mb: 0.5 }} />
                 ) : (
                   <Typography variant="caption" sx={{ color: '#94A3B8', fontStyle: 'italic', display: 'block', mb: 1.5 }}>
                     {sigBlock?.customText || '[Digital Seal & Signature]'}
@@ -729,11 +826,16 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
                 )}
                 <Box sx={{ borderTop: '1px dashed #94A3B8', pt: 0.5 }}>
                   <Typography variant="caption" fontWeight={800} display="block">
-                    For {companyName}
+                    For {isAndamanTour ? 'Vedagna Holidays & Tours' : companyName}
                   </Typography>
                   <Typography variant="caption" sx={{ color: '#64748B' }}>
                     {company.signatoryName || 'Authorized Signatory'}
                   </Typography>
+                  {isAndamanTour && (
+                    <Typography variant="caption" display="block" sx={{ color: '#64748B', fontSize: '0.68rem' }}>
+                      Authorized Signature
+                    </Typography>
+                  )}
                 </Box>
               </Grid>
             )}

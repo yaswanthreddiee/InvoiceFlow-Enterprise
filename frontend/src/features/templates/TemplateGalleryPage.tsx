@@ -53,48 +53,73 @@ export const TemplateGalleryPage: React.FC = () => {
     staleTime: 5 * 60_000,
   });
 
-  // Keep ONLY Tour Operator GST Tax Invoice in the active template gallery
+  // Display active published Tour Operator templates (Kashmir + Andaman) and any other published templates
   const activeTemplates = useMemo(
-    () => templates.filter((t) => t.code === 'TOUR_OPERATOR_GST_V1'),
+    () =>
+      templates.filter(
+        (t) =>
+          t.status === 'PUBLISHED' ||
+          t.code === 'TOUR_OPERATOR_GST_V1' ||
+          t.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1'
+      ),
     [templates]
   );
 
+  const isAndamanPreview = previewTmpl?.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1';
   const sampleCalc = useMemo(
     () =>
       calculateInvoicePreview({
-        companyStateCode: company?.stateCode || '37',
-        placeOfSupplyCode: company?.stateCode || '37',
+        companyStateCode: isAndamanPreview ? '37' : company?.stateCode || '37',
+        placeOfSupplyCode: isAndamanPreview ? '37' : company?.stateCode || '37',
         currencyCode: 'INR',
         isReverseCharge: false,
         supportsGst: previewTmpl?.supportsGst ?? true,
         invoiceDiscountType: 'NONE',
         invoiceDiscountValue: 0,
         additionalCharges: 0,
-        roundingMode: 'HALF_UP',
-        items: [
-          {
-            id: 'sample-1',
-            itemName: 'Kashmir Honeymoon Special',
-            description: 'Holiday Tour Package: Hotel Accommodation, Sightseeing, Guided Transfers & Meal Plan',
-            hsnSac: '998552',
-            quantity: 1,
-            unit: 'PKG',
-            unitPrice: 50000,
-            discountType: 'NONE',
-            discountValue: 0,
-            gstRate: 5,
-            taxTreatment: 'TAXABLE',
-            isTaxInclusive: true,
-          },
-        ],
+        roundingMode: isAndamanPreview ? 'NONE' : 'HALF_UP',
+        items: isAndamanPreview
+          ? [
+              {
+                id: 'andaman-sample-1',
+                itemName:
+                  'Andaman Islands Escorted Group Tour: Port Blair & Havelock Radhanagar Catamaran – 1 night accommodation (2 × Super Deluxe rooms, 6 Adults).',
+                description: '',
+                hsnSac: '998552',
+                quantity: 1,
+                unit: 'DAYS',
+                unitPrice: 25000,
+                discountType: 'NONE',
+                discountValue: 0,
+                gstRate: 5,
+                taxTreatment: 'TAXABLE',
+                isTaxInclusive: true,
+              },
+            ]
+          : [
+              {
+                id: 'sample-1',
+                itemName: 'Kashmir Honeymoon Special',
+                description: 'Holiday Tour Package: Hotel Accommodation, Sightseeing, Guided Transfers & Meal Plan',
+                hsnSac: '998552',
+                quantity: 1,
+                unit: 'PKG',
+                unitPrice: 50000,
+                discountType: 'NONE',
+                discountValue: 0,
+                gstRate: 5,
+                taxTreatment: 'TAXABLE',
+                isTaxInclusive: true,
+              },
+            ],
       }),
-    [company?.stateCode, previewTmpl?.supportsGst]
+    [company?.stateCode, isAndamanPreview, previewTmpl?.supportsGst]
   );
 
   return (
     <PageContainer
       title="Invoice Template Gallery"
-      subtitle="Primary active template configured for Tour Operator GST Tax Invoice billing."
+      subtitle="Active published invoice templates ready for Dynamic Form billing and PDF generation."
       breadcrumbs={[{ label: 'Templates' }]}
     >
       {isLoading ? (
@@ -134,7 +159,12 @@ export const TemplateGalleryPage: React.FC = () => {
                       <Chip label={`v${tmpl.versionNumber}`} size="small" />
                       <Chip label={tmpl.paperSize} size="small" />
                       <Chip label="GST Inclusive" size="small" color="info" variant="outlined" />
-                      <Chip label="Prefix: INV-VIS-876" size="small" variant="outlined" />
+                      {tmpl.code === 'TOUR_OPERATOR_GST_V1' && (
+                        <Chip label="Prefix: INV-VIS-876" size="small" variant="outlined" />
+                      )}
+                      {tmpl.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1' && (
+                        <Chip label="Andaman Tour" size="small" color="success" variant="outlined" />
+                      )}
                       <Chip label={`${tmpl.fields.length} Fields`} size="small" variant="outlined" />
                     </Stack>
 
@@ -196,13 +226,62 @@ export const TemplateGalleryPage: React.FC = () => {
             <InvoiceDocumentPreview
               template={previewTmpl}
               company={company}
-              invoiceNumber="INV-VIS-876ABC"
-              invoiceDate={new Date().toISOString().slice(0, 10)}
+              customer={
+                isAndamanPreview
+                  ? {
+                      id: 'preview-prudhvi',
+                      customerCode: 'SAMPLE',
+                      name: 'Prudhvi',
+                      customerType: 'B2C',
+                      email: '',
+                      mobileNumber: '+91 8142255544',
+                      billingAddress:
+                        '170/02/38, Shivaji Colony, Garacharama, Sri Vijaya Puram, Andaman and Nicobar Islands 744105',
+                      stateCode: '37',
+                      stateName: 'Andhra Pradesh',
+                      pinCode: '744105',
+                      isArchived: false,
+                      totalInvoiced: 25000,
+                      outstandingBalance: 0,
+                      createdAt: new Date().toISOString(),
+                    }
+                  : undefined
+              }
+              invoiceNumber={isAndamanPreview ? 'INV-VIS-876718' : 'INV-VIS-876ABC'}
+              invoiceDate={isAndamanPreview ? '2026-11-23' : new Date().toISOString().slice(0, 10)}
               dueDate={new Date().toISOString().slice(0, 10)}
-              placeOfSupplyCode={company.stateCode || '37'}
+              placeOfSupplyCode={isAndamanPreview ? '37' : company.stateCode || '37'}
               currencyCode={previewTmpl.defaultCurrency}
               isReverseCharge={false}
-              dynamicFieldValues={{ package_name: 'Kashmir Honeymoon Special' }}
+              paymentStatus={isAndamanPreview ? 'PAID' : 'UNPAID'}
+              dynamicFieldValues={
+                isAndamanPreview
+                  ? {
+                      booking_reference: '#AV-630079',
+                      country_of_residence: 'India',
+                      package_name: 'Andaman Islands Escorted Group Tour: Port Blair & Havelock Radhanagar Catamaran',
+                      package_contact_number: '+91 8142255544',
+                      sac_code: '998552',
+                      checkin_datetime: '8 December 2026, 12:00 PM',
+                      checkout_datetime: '9 December 2026, 11:00 AM',
+                      travel_dates: '8–9 December 2026',
+                      number_of_days: 1,
+                      rate_per_day: 25000,
+                      number_of_nights: 1,
+                      number_of_rooms: 2,
+                      room_type: 'Super Deluxe',
+                      number_of_adults: 6,
+                      children_extra_beds: '0 / 0',
+                      buyer_gstin: '37AABCV8500F1Z2 / AABCV8500F',
+                      payment_channel: 'Credit Card (CC)',
+                      transaction_references: '630116096778, 630117108207',
+                      settlement_bank_account: 'HDFC Bank A/C 50200112126581',
+                      tour_name: 'Andaman Islands',
+                      package_includes: '1 night / 2 × Super Deluxe rooms; 6 adults.',
+                      guest_details: '6 Adults (Lead: Prudhvi)',
+                    }
+                  : { package_name: 'Kashmir Honeymoon Special' }
+              }
               items={sampleCalc.items}
               breakdown={sampleCalc.breakdown}
               zoom={0.8}

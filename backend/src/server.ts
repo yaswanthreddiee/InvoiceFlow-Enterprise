@@ -5,6 +5,7 @@ import { closePdfBrowser } from './modules/pdf/pdf.service.js';
 import { invalidateCache } from './shared/cache.js';
 import { logger } from './shared/logger.js';
 import { archiveObsoleteDemoTemplates, seedDatabase } from '../prisma/seed.js';
+import { seedAndamanTemplate } from './modules/templates/andamanTemplateDef.js';
 
 const STARTUP_DDL_STATEMENTS = [
   `ALTER TABLE "invoices" ADD COLUMN IF NOT EXISTS "finalization_idempotency_key" VARCHAR(120)`,
@@ -64,6 +65,26 @@ async function bootstrap() {
       }
     })
     .catch(() => {});
+
+  // Idempotently ensure the reusable Andaman Tour template exists on existing databases
+  // (strictly additive: creates ONLY if missing, never modifies existing records or Kashmir template)
+  prisma.user
+    .findFirst({
+      where: { role: { code: { in: ['TEMPLATE_MANAGER', 'COMPANY_ADMIN'] } }, deletedAt: null },
+      select: { id: true },
+    })
+    .then(async (tmUser) => {
+      if (tmUser) {
+        await seedAndamanTemplate(prisma, tmUser.id);
+        invalidateCache('templates');
+      }
+    })
+    .catch((err) => {
+      logger.warn(
+        { err: err instanceof Error ? err.message : String(err) },
+        'Non-blocking Andaman template registration skipped'
+      );
+    });
 
   const app = createApp();
   const server = app.listen(env.PORT, () => {
