@@ -16,6 +16,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { INDIAN_STATES } from '@/constants';
 import { InvoiceHeader, formatCompanyAddressLine } from './InvoiceHeader';
 import { AndamanInvoiceDocument } from './AndamanInvoiceDocument';
+import { AgodaBookingDocument } from './AgodaBookingDocument';
 import type {
   CompanyProfile,
   Customer,
@@ -84,6 +85,18 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
   termsAndConditions,
   zoom = 1,
 }) => {
+  if (template.code === 'AGODA_HOTEL_BOOKING_V1') {
+    return (
+      <AgodaBookingDocument
+        customer={customer}
+        signatureDataUrl={company.signatureDataUrl}
+        dynamicFieldValues={dynamicFieldValues}
+        termsAndConditions={termsAndConditions}
+        zoom={zoom}
+      />
+    );
+  }
+
   if (template.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1') {
     return (
       <AndamanInvoiceDocument
@@ -159,6 +172,18 @@ export const InvoiceDocumentPreview: React.FC<InvoiceDocumentPreviewProps> = ({
   for (const p of dynamicPanels) {
     for (const k of p.mappedFieldKeys ?? []) panelFieldKeySet.add(k);
   }
+  if (template.code === 'AGODA_HOTEL_BOOKING_V1') {
+    return (
+      <AgodaBookingDocument
+        customer={customer}
+        signatureDataUrl={company.signatureDataUrl}
+        dynamicFieldValues={dynamicFieldValues}
+        termsAndConditions={termsAndConditions}
+        zoom={zoom}
+      />
+    );
+  }
+
   if (template.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1') {
     panelFieldKeySet.add('payment_channel');
     panelFieldKeySet.add('settlement_bank_account');

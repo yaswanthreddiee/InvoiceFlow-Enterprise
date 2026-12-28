@@ -60,12 +60,14 @@ export const TemplateGalleryPage: React.FC = () => {
         (t) =>
           t.status === 'PUBLISHED' ||
           t.code === 'TOUR_OPERATOR_GST_V1' ||
-          t.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1'
+          t.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1' ||
+          t.code === 'AGODA_HOTEL_BOOKING_V1'
       ),
     [templates]
   );
 
   const isAndamanPreview = previewTmpl?.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1';
+  const isAgodaPreview = previewTmpl?.code === 'AGODA_HOTEL_BOOKING_V1';
   const sampleCalc = useMemo(
     () =>
       calculateInvoicePreview({
@@ -158,12 +160,19 @@ export const TemplateGalleryPage: React.FC = () => {
                     <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap mb={1}>
                       <Chip label={`v${tmpl.versionNumber}`} size="small" />
                       <Chip label={tmpl.paperSize} size="small" />
-                      <Chip label="GST Inclusive" size="small" color="info" variant="outlined" />
+                      {tmpl.code === 'AGODA_HOTEL_BOOKING_V1' ? (
+                        <Chip label="Hotel Booking Voucher" size="small" color="warning" variant="outlined" />
+                      ) : (
+                        <Chip label="GST Inclusive" size="small" color="info" variant="outlined" />
+                      )}
                       {tmpl.code === 'TOUR_OPERATOR_GST_V1' && (
                         <Chip label="Prefix: INV-VIS-876" size="small" variant="outlined" />
                       )}
                       {tmpl.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1' && (
                         <Chip label="Andaman Tour" size="small" color="success" variant="outlined" />
+                      )}
+                      {tmpl.code === 'AGODA_HOTEL_BOOKING_V1' && (
+                        <Chip label="Non-GST Voucher" size="small" variant="outlined" />
                       )}
                       <Chip label={`${tmpl.fields.length} Fields`} size="small" variant="outlined" />
                     </Stack>
@@ -227,7 +236,25 @@ export const TemplateGalleryPage: React.FC = () => {
               template={previewTmpl}
               company={company}
               customer={
-                isAndamanPreview
+                isAgodaPreview
+                  ? {
+                      id: 'preview-surjan',
+                      customerCode: 'SAMPLE-AGODA',
+                      name: 'Surjan Kumar',
+                      customerType: 'B2C',
+                      email: '',
+                      mobileNumber: '+91 8142255544',
+                      billingAddress:
+                        '2, Behind Police Anveshan Bhawan, Badi Main Rd, Hawala Kalan, 313011 Udaipur, India',
+                      stateCode: '08',
+                      stateName: 'Rajasthan',
+                      pinCode: '313011',
+                      isArchived: false,
+                      totalInvoiced: 0,
+                      outstandingBalance: 0,
+                      createdAt: new Date().toISOString(),
+                    }
+                  : isAndamanPreview
                   ? {
                       id: 'preview-prudhvi',
                       customerCode: 'SAMPLE',
@@ -255,7 +282,31 @@ export const TemplateGalleryPage: React.FC = () => {
               isReverseCharge={false}
               paymentStatus={isAndamanPreview ? 'PAID' : 'UNPAID'}
               dynamicFieldValues={
-                isAndamanPreview
+                isAgodaPreview
+                  ? {
+                      booking_id: '1892285435',
+                      booking_reference: '',
+                      member_id: '796127853',
+                      country_of_residence: 'India / India',
+                      property_name: 'Lumira Queensbury Villa',
+                      property_address:
+                        '2, Behind Police Anveshan Bhawan, Badi Main Rd, Hawala Kalan, 313011 Udaipur, India',
+                      property_contact_number: '+91 8142255544',
+                      number_of_rooms: 6,
+                      number_of_extra_beds: 4,
+                      number_of_adults: 16,
+                      number_of_children: 0,
+                      room_type: 'Super Deluxe',
+                      promotion: '',
+                      arrival_date: 'November 11, 2026',
+                      departure_date: 'November 14, 2026',
+                      payment_method: 'Visa',
+                      masked_card_number: 'XXXX-XXXX-XXXX-8000',
+                      remarks: 'NonSmoke, LargeBed',
+                      guest_list: 'Surjan Kumar',
+                      benefits_included: 'Parking, Free WiFi',
+                    }
+                  : isAndamanPreview
                   ? {
                       booking_reference: '#AV-630079',
                       country_of_residence: 'India',

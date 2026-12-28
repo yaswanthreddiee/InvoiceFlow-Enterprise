@@ -11,6 +11,7 @@ import { fileService } from '../files/file.service.js';
 import { formatAddressParts } from '../invoices/invoice.service.js';
 import { logger } from '../../shared/logger.js';
 import { compileAndamanInvoiceHtml } from './andamanPdfTemplate.js';
+import { compileAgodaBookingHtml } from './agodaPdfTemplate.js';
 
 function escapeHtml(val: unknown): string {
   return String(val ?? '')
@@ -458,6 +459,17 @@ export const pdfService = {
     );
     const formattedCompanyAddr = formatAddressLine(companySnap.address, companySnap.stateName, companySnap.pinCode);
 
+    if (inv.template.code === 'AGODA_HOTEL_BOOKING_V1') {
+      const agodaHtml = compileAgodaBookingHtml({
+        clientName: String(customerSnap.name || ''),
+        termsAndConditions: inv.termsAndConditions || undefined,
+        signatureDataUrl: signatureDataUrl || undefined,
+        dynamicValues,
+      });
+      const safeFileName = `${(inv.invoiceNumber || `booking-${inv.id}`).replace(/[^a-zA-Z0-9_-]/g, '-')}.pdf`;
+      return { html: agodaHtml, paperSize: 'A4', safeFileName };
+    }
+
     if (inv.template.code === 'VEDAGNA_ANDAMAN_TOUR_GST_V1') {
       const invDateRaw = inv.invoiceDate instanceof Date ? inv.invoiceDate : new Date(String(inv.invoiceDate));
       const fullInvoiceDate = Number.isNaN(invDateRaw.getTime())
@@ -716,13 +728,15 @@ export const pdfService = {
     const inv = await prisma.invoice.findUnique({ where: { id: invoiceId } });
     if (!inv) throw new NotFoundError('Invoice not found');
 
-    const isAndamanTemplate =
-      Boolean(inv.templateId) &&
-      (await prisma.template.findUnique({ where: { id: inv.templateId }, select: { code: true } }))?.code ===
-        'VEDAGNA_ANDAMAN_TOUR_GST_V1';
+    const tmplCode = inv.templateId
+      ? (await prisma.template.findUnique({ where: { id: inv.templateId }, select: { code: true } }))?.code
+      : undefined;
+    const isAndamanTemplate = tmplCode === 'VEDAGNA_ANDAMAN_TOUR_GST_V1';
+    const isAgodaTemplate = tmplCode === 'AGODA_HOTEL_BOOKING_V1';
 
     if (
       !isAndamanTemplate &&
+      !isAgodaTemplate &&
       inv.latestPdfFileId &&
       (inv.documentStatus === 'ISSUED' || inv.documentStatus === 'FINALIZED') &&
       (await fileService.fileExists(inv.latestPdfFileId))
@@ -748,7 +762,9 @@ export const pdfService = {
     const buffer = await renderHtmlToPdfBuffer(
       html,
       paperSize,
-      isAndamanTemplate
+      isAgodaTemplate
+        ? { hideHeaderFooter: true, marginMm: { top: 0, right: 0, bottom: 0, left: 0 } }
+        : isAndamanTemplate
         ? { hideHeaderFooter: true, marginMm: { top: 6, right: 6, bottom: 6, left: 6 } }
         : undefined
     );
