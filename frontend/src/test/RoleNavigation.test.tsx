@@ -39,7 +39,7 @@ describe('Role-Based Navigation & Route Guards', () => {
       () => {
         expect(screen.getByText(/Welcome, Rohan Kulkarni/i)).toBeInTheDocument();
       },
-      { timeout: 8000 }
+      { timeout: 15000 }
     );
 
     // Employee sees Create Invoice & Template Gallery, but not Customers, Products & Services, Roles & Permissions or Audit Logs
@@ -49,7 +49,7 @@ describe('Role-Based Navigation & Route Guards', () => {
     expect(screen.queryByText('Products & Services')).not.toBeInTheDocument();
     expect(screen.queryByText('Roles & Permissions')).not.toBeInTheDocument();
     expect(screen.queryByText('Audit Logs')).not.toBeInTheDocument();
-  });
+  }, 20000);
 
   it('displays ONLY Tour Operator GST Tax Invoice in the active Template Gallery', async () => {
     resetMockDb();

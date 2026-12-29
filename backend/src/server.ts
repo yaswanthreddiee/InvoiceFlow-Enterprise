@@ -6,6 +6,7 @@ import { invalidateCache } from './shared/cache.js';
 import { logger } from './shared/logger.js';
 import { archiveObsoleteDemoTemplates, seedDatabase } from '../prisma/seed.js';
 import { seedAndamanTemplate } from './modules/templates/andamanTemplateDef.js';
+import { seedAgodaTemplate } from './modules/templates/agodaTemplateDef.js';
 
 const STARTUP_DDL_STATEMENTS = [
   `ALTER TABLE "invoices" ADD COLUMN IF NOT EXISTS "finalization_idempotency_key" VARCHAR(120)`,
@@ -76,6 +77,7 @@ async function bootstrap() {
     .then(async (tmUser) => {
       if (tmUser) {
         await seedAndamanTemplate(prisma, tmUser.id);
+        await seedAgodaTemplate(prisma, tmUser.id);
         invalidateCache('templates');
       }
     })
