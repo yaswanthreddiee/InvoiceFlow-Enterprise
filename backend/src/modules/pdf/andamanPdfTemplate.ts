@@ -624,7 +624,7 @@ export function compileAndamanInvoiceHtml(input: AndamanPdfInput): string {
         </div>
       </div>
       <div class="sig-panel">
-        <div class="sig-title">Authorized Signature</div>
+        <div class="sig-title">Authorised Signature</div>
         <div class="sig-space">
           ${company.signatureDataUrl ? `<img src="${company.signatureDataUrl}" alt="Authorized Signature" class="sig-img" />` : ''}
         </div>

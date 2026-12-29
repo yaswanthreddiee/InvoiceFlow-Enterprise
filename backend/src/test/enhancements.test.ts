@@ -40,7 +40,7 @@ describe('Custom Customer, GST-Inclusive Extraction, Complete Summary & Employee
 
     const tmplRes = await request(app).get('/api/templates?status=PUBLISHED').set('Authorization', `Bearer ${empToken}`);
     const tourTmpl = (tmplRes.body.data as Array<{ id: string; code: string }>).find(
-      (t) => t.code === 'TOUR_OPERATOR_GST_INVOICE'
+      (t) => t.code === 'TOUR_OPERATOR_GST_V1'
     );
     tourTemplateId = tourTmpl?.id || tmplRes.body.data[0].id;
   });
